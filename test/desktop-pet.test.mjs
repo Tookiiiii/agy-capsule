@@ -80,7 +80,11 @@ test('pet targets the displayed project, tracks its new chat, and closes with th
   pet.sync();
   pet.sync();
   assert.equal(launches, 1);
-  assert.deepEqual(received, [{ state: 'running', projectId: 'project-a', canOpen: true, pinned: false, title: '', language: 'zh-CN' }]);
+  assert.equal(received.length, 1);
+  assert.deepEqual(
+    { state: received[0].state, projectId: received[0].projectId, canOpen: received[0].canOpen, pinned: received[0].pinned, title: received[0].title, language: received[0].language, mode: received[0].mode },
+    { state: 'running', projectId: 'project-a', canOpen: true, pinned: false, title: '', language: 'zh-CN', mode: 'auto' },
+  );
   function action(data) { child.stdout.write(JSON.stringify(data) + '\n'); }
   context.projectId = 'project-b';
   action({ action: 'send', projectId: 'project-a', message: 'wrong project' });
@@ -103,7 +107,9 @@ test('pet targets the displayed project, tracks its new chat, and closes with th
   await setImmediate();
   assert.deepEqual(opens, [[created, first]]);
   action({ action: 'follow' });
-  assert.equal(received.at(-1).state, 'failed');
+  assert.equal(received.at(-1).state, 'running', 'auto multi-task mode prioritizes still-running background chat first');
+  action({ action: 'mode', mode: 'follow' });
+  assert.equal(received.at(-1).state, 'failed', 'follow mode mirrors only the focused chat');
   action({ action: 'hide' });
   assert.equal(showDesktopPet, false);
   assert.equal(child.stdin.writableEnded, true);

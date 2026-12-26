@@ -676,3 +676,51 @@ export function readConversationTimeline(dbPath) {
     db.close();
   }
 }
+
+function parseSummaryTimeMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value > 1e12 ? value : value * 1000;
+  if (typeof value !== 'string' || !value.trim()) return 0;
+  const iso = value.trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function readConversationSummaries(summariesDbPath, { limit = 24 } = {}) {
+  const db = new DatabaseSync(summariesDbPath, { readOnly: true, timeout: 150 });
+  try {
+    db.exec('PRAGMA busy_timeout = 150');
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_summaries'").get()) return [];
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 24;
+    const rows = db.prepare(`
+      SELECT conversation_id, title, status, not_fully_idle, nesting_depth,
+             parent_conversation_id, project_id, last_modified_time
+      FROM conversation_summaries
+      WHERE coalesce(killed, 0) = 0
+        AND (coalesce(status, '') != 'CASCADE_RUN_STATUS_IDLE'
+             OR coalesce(not_fully_idle, 0) != 0)
+      UNION
+      SELECT conversation_id, title, status, not_fully_idle, nesting_depth,
+             parent_conversation_id, project_id, last_modified_time
+      FROM (
+        SELECT conversation_id, title, status, not_fully_idle, nesting_depth,
+               parent_conversation_id, project_id, last_modified_time
+        FROM conversation_summaries
+        WHERE coalesce(killed, 0) = 0
+        ORDER BY last_modified_time DESC
+        LIMIT ?
+      )
+    `).all(safeLimit);
+    return rows.map(row => ({
+      id: String(row.conversation_id || ''),
+      title: String(row.title || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      status: String(row.status || ''),
+      notFullyIdle: Boolean(row.not_fully_idle),
+      nestingDepth: Number(row.nesting_depth || 0),
+      parentId: String(row.parent_conversation_id || ''),
+      projectId: String(row.project_id || ''),
+      lastModifiedMs: parseSummaryTimeMs(row.last_modified_time),
+    })).filter(row => row.id);
+  } finally {
+    db.close();
+  }
+}

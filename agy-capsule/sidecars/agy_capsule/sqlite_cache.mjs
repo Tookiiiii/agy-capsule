@@ -78,7 +78,7 @@ export function createSqliteSnapshotCache(readSnapshot) {
   function remember(path, entry) {
     entries.delete(path);
     entries.set(path, entry);
-    if (entries.size > 8) entries.delete(entries.keys().next().value);
+    if (entries.size > 32) entries.delete(entries.keys().next().value);
   }
   return {
     health(path) { return entries.get(path)?.failures >= 10 ? { code: 'S4' } : null; },

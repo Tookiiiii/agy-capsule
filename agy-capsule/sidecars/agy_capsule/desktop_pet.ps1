@@ -115,7 +115,6 @@ public static class AgyPetNative {
 
             if (cls == "Chrome_WidgetWin_1" && !string.IsNullOrWhiteSpace(title)) {
                 if ((vis || icon) && bestVisibleChrome == IntPtr.Zero) bestVisibleChrome = h;
-                if (bestAnyChrome == IntPtr.Zero) bestAnyChrome = h;
             } else if ((vis || icon) && !string.IsNullOrWhiteSpace(title) && bestFallback == IntPtr.Zero) {
                 bestFallback = h;
             }
@@ -215,6 +214,31 @@ function Get-AntigravityWindowHandle {
     return [IntPtr]::Zero
 }
 
+function Get-AntigravityExePath {
+    try {
+        $proc = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1
+        if ($proc -and (Test-Path -LiteralPath $proc.Path)) { return $proc.Path }
+    } catch { }
+    foreach ($candidate in @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\antigravity\Antigravity.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Antigravity\Antigravity.exe')
+    )) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    return ''
+}
+
+function Launch-AntigravityForeground {
+    $exe = Get-AntigravityExePath
+    if (-not $exe) { return $false }
+    try {
+        Start-Process -FilePath $exe | Out-Null
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 function Focus-AntigravityWindow([bool]$allowToggle = $false) {
     $myHandle = [System.Windows.Interop.WindowInteropHelper]::new($win).Handle
     $hwnd = Get-AntigravityWindowHandle
@@ -253,7 +277,8 @@ $xamlTemplate = @'
         SizeToContent="WidthAndHeight" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ShowActivated="False"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
-        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI" TextOptions.TextFormattingMode="Ideal">
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI"
+        TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="ClearType">
   <Window.Resources>
     <DropShadowEffect x:Key="Lift" BlurRadius="22" ShadowDepth="4" Direction="270" Opacity="@@SHADOW@@" Color="#000000"/>
     <Style x:Key="PillActionButton" TargetType="Button">
@@ -300,15 +325,15 @@ $xamlTemplate = @'
     </Style>
   </Window.Resources>
   <StackPanel Margin="22,18,22,22">
-    <!-- Top status bubble, centered directly above the character. Shadow sits on a sibling Border so text stays vector-sharp. -->
-    <Grid Name="Bubble" MaxWidth="260" HorizontalAlignment="Center" Margin="0,0,0,8">
-      <Border Background="@@SURFACE@@" CornerRadius="22" BorderBrush="@@LINE@@" BorderThickness="1" Effect="{StaticResource Lift}"/>
-      <Border BorderThickness="1" BorderBrush="Transparent" Padding="18,10,20,11">
+    <!-- Top status bubble, tucked right above the character's head. Shown only on hover; shadow sits on a sibling Border so text stays vector-sharp. -->
+    <Grid Name="Bubble" HorizontalAlignment="Center" Margin="0,0,0,-17" MaxWidth="188" Panel.ZIndex="2" Cursor="Hand">
+      <Border Background="@@SURFACE@@" CornerRadius="13" BorderBrush="@@LINE@@" BorderThickness="1" Effect="{StaticResource Lift}"/>
+      <Border BorderThickness="1" BorderBrush="Transparent" Padding="10,5,11,6">
         <StackPanel>
-          <TextBlock Name="Title" Foreground="@@TEXT@@" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-          <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-            <Ellipse Name="StatusDot" Width="8" Height="8" Margin="0,1,7,0" VerticalAlignment="Center"/>
-            <TextBlock Name="Status" Foreground="@@SUB@@" FontSize="13" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Name="Title" Foreground="@@TEXT@@" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+          <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+            <Ellipse Name="StatusDot" Width="6.5" Height="6.5" Margin="0,0.5,5,0" VerticalAlignment="Center"/>
+            <TextBlock Name="Status" Foreground="@@SUB@@" FontSize="10.5" TextTrimming="CharacterEllipsis"/>
           </StackPanel>
         </StackPanel>
       </Border>
@@ -320,7 +345,8 @@ $xamlTemplate = @'
         <Border.ContextMenu>
           <ContextMenu Name="PetMenu">
             <MenuItem Name="MenuOpen"/>
-            <MenuItem Name="MenuFollow"/>
+            <MenuItem Name="MenuPin"/>
+            <MenuItem Name="MenuMode"/>
             <Separator/>
             <MenuItem Name="MenuHide"/>
           </ContextMenu>
@@ -409,13 +435,15 @@ $send = $win.FindName('Send')
 $noticeBar = $win.FindName('NoticeBar')
 $feedback = $win.FindName('Feedback')
 $menuOpen = $win.FindName('MenuOpen')
-$menuFollow = $win.FindName('MenuFollow')
+$menuPin = $win.FindName('MenuPin')
+$menuMode = $win.FindName('MenuMode')
 $menuHide = $win.FindName('MenuHide')
 
 $strings = @{
     en = @{
         idle='Idle'; unknown='Checking…'; queued='Queued'; approval='Needs approval'; running='Working'; thinking='Checking & thinking'; streaming='Generating'; waiting='Waiting'; completed='Done'; failed='Something went wrong'; interrupted='Stopped'
-        send='Send (Enter)'; compose='New chat'; open='Open Antigravity'; follow='Follow selected chat'; hide='Hide pet'; target='Project · '; current='Current chat'; hint='Start a new chat'
+        send='Send (Enter)'; compose='New chat'; open='Open Antigravity'; pin='Pin this chat'; unpin='Unpin chat'; toFollow='Switch to current chat only'; toAuto='Switch to multi-task (auto)'; hide='Hide pet'; target='Project · '; current='Current chat'; hint='Start a new chat'
+        badgeTotalWorking='{0} running'; badgeOtherWorking='{0} other running'; badgeTotalCount='{0} total'; badgeOtherApproval='{0} awaiting'; badgeTotalDone='{0} done'; badgeSubagents='{0} subagent'
         faceTip='Click to open Antigravity · Drag to move'
         noProject='Open the agy-capsule sidebar in a project to set the target.'
         sending='Starting a chat…'; unconfirmed='Could not confirm the send. Check Antigravity before trying again.'
@@ -425,7 +453,8 @@ $strings = @{
     }
     'zh-CN' = @{
         idle='空闲'; unknown='正在确认…'; queued='排队中'; approval='等待审批'; running='正在工作'; thinking='查询与思考'; streaming='正在输出'; waiting='等待中'; completed='已完成'; failed='出错了'; interrupted='已中断'
-        send='发送（Enter）'; compose='新建对话'; open='打开 Antigravity'; follow='跟随当前对话'; hide='隐藏桌宠'; target='项目 · '; current='当前对话'; hint='开始新聊天'
+        send='发送（Enter）'; compose='新建对话'; open='打开 Antigravity'; pin='钉住此对话'; unpin='取消钉住'; toFollow='切换为仅跟随当前对话'; toAuto='切换为全局多任务（自动）'; hide='隐藏桌宠'; target='项目 · '; current='当前对话'; hint='开始新聊天'
+        badgeTotalWorking='共{0}项'; badgeOtherWorking='另{0}运行'; badgeTotalCount='共{0}项'; badgeOtherApproval='另{0}待批'; badgeTotalDone='{0}项完成'; badgeSubagents='{0}子代理'
         faceTip='点击打开 Antigravity · 拖动移动位置'
         noProject='请在项目中打开 agy-capsule 侧栏，以确定发送目标。'
         sending='正在新建对话…'; unconfirmed='未能确认消息是否发出，请先到 Antigravity 检查。'
@@ -435,7 +464,8 @@ $strings = @{
     }
     'zh-TW' = @{
         idle='閒置'; unknown='正在確認…'; queued='排隊中'; approval='等待審批'; running='正在工作'; thinking='查詢與思考'; streaming='正在輸出'; waiting='等待中'; completed='已完成'; failed='出錯了'; interrupted='已中斷'
-        send='傳送（Enter）'; compose='新增對話'; open='開啟 Antigravity'; follow='跟隨目前對話'; hide='隱藏桌寵'; target='專案 · '; current='目前對話'; hint='開始新聊天'
+        send='傳送（Enter）'; compose='新增對話'; open='開啟 Antigravity'; pin='釘住此對話'; unpin='取消釘住'; toFollow='切換為僅跟隨目前對話'; toAuto='切換為全域多任務（自動）'; hide='隱藏桌寵'; target='專案 · '; current='目前對話'; hint='開始新聊天'
+        badgeTotalWorking='共{0}項'; badgeOtherWorking='另{0}執行'; badgeTotalCount='共{0}項'; badgeOtherApproval='另{0}待批'; badgeTotalDone='{0}項完成'; badgeSubagents='{0}子代理'
         faceTip='點擊開啟 Antigravity · 拖曳移動位置'
         noProject='請在專案中開啟 agy-capsule 側欄，以選定傳送目標。'
         sending='正在新增對話…'; unconfirmed='無法確認訊息是否送出，請先到 Antigravity 檢查。'
@@ -445,12 +475,13 @@ $strings = @{
     }
 }
 $script:labels = $strings.en
-$script:view = @{state='idle'; projectId=''; canOpen=$false; pinned=$false}
+$script:view = @{state='idle'; animState='idle'; targetId=''; noticeKey=''; bubbleHidden=$false; isBackground=$false; projectId=''; canOpen=$false; pinned=$false; mode='auto'; counts=$null}
 $script:busy = $false
 $script:notice = ''
 $script:parentClosed = $false
 $script:dragStart = $null
 $script:focusedLocally = $false
+$script:bubbleDismissed = $false
 
 $assets = Join-Path $PSScriptRoot 'pet-assets'
 . (Join-Path $PSScriptRoot 'pet-assets.ps1')
@@ -501,16 +532,58 @@ function Update-SendState {
     $hasText = -not [string]::IsNullOrWhiteSpace($prompt.Text)
     $send.IsEnabled = (-not $script:busy) -and [bool]$script:view.projectId -and $hasText
 }
+function Get-BubbleGroup([string]$state) {
+    if ($state -in 'running', 'thinking', 'streaming') { return 'working' }
+    return $state
+}
+function Format-StatusText {
+    $st = [string]$script:view.state
+    $base = $script:labels[$st]
+    if (-not $base) { $base = $st }
+    $c = $script:view.counts
+    if ($null -eq $c) { return $base }
+    $ap = [int]($c.approval)
+    $fl = [int]($c.failed)
+    $wk = [int]($c.working)
+    $dn = [int]($c.done)
+    $sb = [int]($c.subagents)
+    $parts = New-Object System.Collections.Generic.List[string]
+    $parts.Add($base)
+    if ($script:view.pinned) {
+        $oa = [int]($c.otherApprovals)
+        $ow = [int]($c.otherWorking)
+        $od = [int]($c.otherDone)
+        if ($oa -gt 0) { $parts.Add(($script:labels.badgeOtherApproval -f $oa)) }
+        elseif ($ow -gt 0) { $parts.Add(($script:labels.badgeOtherWorking -f $ow)) }
+        elseif ($od -gt 0) { $parts.Add(($script:labels.badgeTotalDone -f $od)) }
+    } elseif ($st -eq 'approval') {
+        if ($ap -gt 1) { $parts.Add(($script:labels.badgeTotalCount -f $ap)) }
+        elseif ($wk -gt 0) { $parts.Add(($script:labels.badgeOtherWorking -f $wk)) }
+        elseif ($dn -gt 0) { $parts.Add(($script:labels.badgeTotalDone -f $dn)) }
+    } elseif ($st -eq 'failed') {
+        if ($fl -gt 1) { $parts.Add(($script:labels.badgeTotalCount -f $fl)) }
+        elseif ($wk -gt 0) { $parts.Add(($script:labels.badgeOtherWorking -f $wk)) }
+    } elseif ($st -in 'running', 'streaming', 'thinking', 'waiting', 'queued') {
+        if ($wk -gt 1) { $parts.Add(($script:labels.badgeTotalWorking -f $wk)) }
+        elseif ($sb -gt 0) { $parts.Add(($script:labels.badgeSubagents -f $sb)) }
+        if ($dn -gt 0) { $parts.Add(($script:labels.badgeTotalDone -f $dn)) }
+    } elseif ($st -eq 'completed') {
+        if ($dn -gt 1) { $parts.Add(($script:labels.badgeTotalCount -f $dn)) }
+    }
+    return ($parts -join ' · ')
+}
 function Update-Chrome {
     $composerOpen = $composer.Visibility -eq 'Visible'
-    $showToolbar = (-not $composerOpen) -and ($win.IsMouseOver -or $compose.IsKeyboardFocused)
+    $hovering = $win.IsMouseOver -or $compose.IsKeyboardFocused
+    $showToolbar = (-not $composerOpen) -and $hovering
     $toolbar.Visibility = if ($composerOpen) { 'Collapsed' } else { 'Visible' }
     $toolbar.Opacity = if ($showToolbar) { 1 } else { 0 }
     $toolbar.IsHitTestVisible = $showToolbar
-    $bubble.Visibility = if ($script:view.state -notin 'idle', 'unknown') { 'Visible' } else { 'Hidden' }
+    $showBubble = (-not $composerOpen) -and $hovering -and (-not $script:bubbleDismissed) -and $script:view.state -notin 'idle', 'unknown'
+    $bubble.Visibility = if ($showBubble) { 'Visible' } else { 'Hidden' }
 }
 function Refresh-Pet {
-    $status.Text = $script:labels[$script:view.state]
+    $status.Text = Format-StatusText
     $title.Text = if ($script:view.title) { $script:view.title } else { $script:labels.current }
     $statusDot.Fill = & $brush $(switch ($script:view.state) {
         'approval' { '#F472B6' }
@@ -526,8 +599,9 @@ function Refresh-Pet {
     $promptHint.Text = $script:labels.hint
     $promptHint.Visibility = if ($prompt.Text.Length) { 'Collapsed' } else { 'Visible' }
     $menuOpen.Header = $script:labels.open
-    $menuFollow.Header = $script:labels.follow
-    $menuFollow.Visibility = if ($script:view.pinned) { 'Visible' } else { 'Collapsed' }
+    $menuPin.Header = if ($script:view.pinned) { $script:labels.unpin } else { $script:labels.pin }
+    $menuPin.Visibility = if ($script:view.pinned -or $script:view.canOpen) { 'Visible' } else { 'Collapsed' }
+    $menuMode.Header = if ($script:view.mode -eq 'follow') { $script:labels.toAuto } else { $script:labels.toFollow }
     $menuHide.Header = $script:labels.hide
     $feedback.Text = ''
     $noticeBar.Visibility = 'Collapsed'
@@ -569,14 +643,27 @@ function Set-ComposerOpen([bool]$open) {
     }
 }
 function Open-Antigravity([bool]$allowToggle = $false) {
-    $outcome = Focus-AntigravityWindow $allowToggle
+    $jumpTarget = [bool]$script:view.canOpen -and ([bool]$script:view.isBackground -or [bool]$script:view.pinned)
+    $effectiveToggle = $allowToggle -and (-not $jumpTarget)
+    $outcome = Focus-AntigravityWindow $effectiveToggle
     if ($outcome -eq 'minimized') {
         $script:focusedLocally = $false
         return
     }
+    if ($outcome -eq 'missing') {
+        if (Launch-AntigravityForeground) {
+            $script:focusedLocally = $true
+            if ($script:view.state -in 'completed', 'failed') {
+                Send-PetAction @{action='ack'; id=[string]$script:view.targetId}
+            }
+            return
+        }
+    }
     $script:focusedLocally = ($outcome -eq 'focused')
-    if ($script:view.canOpen -and ($script:view.pinned -or -not $script:focusedLocally)) {
-        Send-PetAction @{action='open'}
+    if ($script:view.canOpen -and ($jumpTarget -or -not $script:focusedLocally)) {
+        Send-PetAction @{action='open'; id=[string]$script:view.targetId}
+    } elseif ($script:view.state -in 'completed', 'failed') {
+        Send-PetAction @{action='ack'; id=[string]$script:view.targetId}
     } elseif (-not $script:focusedLocally) {
         $script:notice = 'openUnavailable'
         Refresh-Pet
@@ -621,10 +708,33 @@ $face.Add_MouseLeftButtonUp({
     $script:dragStart = $null
     $overFace = $face.IsMouseOver
     $face.ReleaseMouseCapture()
-    if ($overFace) { Open-Antigravity $true }
+    if ($overFace) {
+        if ($bubble.Visibility -eq 'Visible') {
+            $script:bubbleDismissed = $true
+            Update-Chrome
+        }
+        Open-Antigravity $true
+    }
 })
 $face.Add_LostMouseCapture({ $script:dragStart = $null })
-$face.Add_KeyDown({ param($sender, $e) if ($e.Key -in 'Enter', 'Space') { Open-Antigravity $true; $e.Handled = $true } })
+$face.Add_KeyDown({
+    param($sender, $e)
+    if ($e.Key -in 'Enter', 'Space') {
+        if ($bubble.Visibility -eq 'Visible') {
+            $script:bubbleDismissed = $true
+            Update-Chrome
+        }
+        Open-Antigravity $true
+        $e.Handled = $true
+    }
+})
+$bubble.Add_MouseLeftButtonUp({
+    param($sender, $e)
+    $script:bubbleDismissed = $true
+    Update-Chrome
+    Send-PetAction @{action='ack'; id=[string]$script:view.targetId}
+    $e.Handled = $true
+})
 $win.Add_PreviewKeyDown({
     param($sender, $e)
     if ($composer.IsVisible -and $e.Key -eq 'Escape') {
@@ -659,9 +769,28 @@ $prompt.Add_TextChanged({
     Update-SendState
 })
 $win.Add_MouseEnter({ Update-Chrome })
-$win.Add_MouseLeave({ Update-Chrome })
-$menuOpen.Add_Click({ Open-Antigravity })
-$menuFollow.Add_Click({ Send-PetAction @{action='follow'} })
+$win.Add_MouseLeave({
+    $script:bubbleDismissed = $false
+    Update-Chrome
+})
+$menuOpen.Add_Click({
+    if ($bubble.Visibility -eq 'Visible') {
+        $script:bubbleDismissed = $true
+        Update-Chrome
+    }
+    Open-Antigravity
+})
+$menuPin.Add_Click({
+    if ($script:view.pinned) {
+        Send-PetAction @{action='follow'}
+    } elseif ($script:view.canOpen) {
+        Send-PetAction @{action='pin'; id=[string]$script:view.targetId; title=[string]$script:view.title}
+    }
+})
+$menuMode.Add_Click({
+    $nextMode = if ($script:view.mode -eq 'follow') { 'auto' } else { 'follow' }
+    Send-PetAction @{action='mode'; mode=$nextMode}
+})
 $menuHide.Add_Click({ $win.Close() })
 
 # StreamReader's asynchronous read keeps the window responsive while stdin is idle.
@@ -675,6 +804,13 @@ $pipeTimer.Add_Tick({
     $script:nextLine = $reader.ReadLineAsync()
     $data = ConvertFrom-Json -InputObject $line
     if ($data.state) {
+        $prevGroup = Get-BubbleGroup ([string]$script:view.state)
+        $nextGroup = Get-BubbleGroup ([string]$data.state)
+        $prevNotice = [string]$script:view.noticeKey
+        $nextNotice = [string]$data.noticeKey
+        if ($nextGroup -ne $prevGroup -or [string]$data.title -ne [string]$script:view.title -or ($nextNotice -and $nextNotice -ne $prevNotice)) {
+            $script:bubbleDismissed = $false
+        }
         $script:view = $data
         $script:labels = if ($data.language -and $strings.ContainsKey($data.language)) { $strings[$data.language] } else { $strings.en }
     } elseif ($data.result -in 'opened', 'openUnavailable') {

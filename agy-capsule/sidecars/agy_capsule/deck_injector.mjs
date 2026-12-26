@@ -3570,7 +3570,7 @@ export function startDeckInjector(inspect, options = {}) {
     const entries = [...sockets.values()].filter(entry => entry.lastPath && entry.context && !entry.closed);
     const onChat = (entry, conversationId) => entry.lastPath.endsWith('/c/' + conversationId);
     const entry = entries.find(item => onChat(item, id)) || entries.find(item => anchor && onChat(item, anchor)) ||
-      (entries.length === 1 ? entries[0] : null);
+      (entries.length === 1 ? entries[0] : (entries.find(item => item.lastActive) || entries[0] || null));
     if (!entry) return false;
     const context = entry.context;
     const path = await evaluate(entry, context, 'location.pathname');
@@ -3648,6 +3648,7 @@ export function startDeckInjector(inspect, options = {}) {
           }
           if (state === 'superseded') return await supersede();
           if (state?.owner !== owner || !state.path) { failed++; continue; }
+          entry.lastActive = state.pageActive === true;
           if (state.pageActive === true) anyPageActive = true;
           if (state.pageActive && state.hasFooter) options.onResetActivity?.(state.quotaVisible);
           const refreshSeq = Number(state.manualQuotaRefreshSeq) || 0;

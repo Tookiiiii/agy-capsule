@@ -1,5 +1,5 @@
 import { createSidebarHtml, PANEL_VERSION } from './sidebar_ui.mjs';
-import { parseGenRow, parseUsageRow, readConversationSnapshot, readConversationTimeline, readConversationUsage } from './conversation_db.mjs';
+import { parseGenRow, parseUsageRow, readConversationSnapshot, readConversationSummaries, readConversationTimeline, readConversationUsage } from './conversation_db.mjs';
 import { readdirSync, readFileSync, statSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir, release } from 'node:os';
@@ -505,6 +505,16 @@ async function readSelectedConversation(convId, allowLatest, subagentOnly = fals
 
 const conversationCache = createSqliteSnapshotCache(readConversationSnapshot);
 const timelineCache = createSqliteSnapshotCache(readConversationTimeline);
+const summariesCache = createSqliteSnapshotCache(path => readConversationSummaries(path));
+function getPetSummaries() {
+  for (const dir of conversationDirs) {
+    const path = join(dirname(dir), 'conversation_summaries.db');
+    if (statSync(path, { throwIfNoEntry: false })?.isFile()) {
+      return summariesCache.read(path, false) || [];
+    }
+  }
+  return [];
+}
 const THEME_HEX = Object.fromEntries(BUBBLE_COLOR_PRESETS.map(p => [p.id, p.hex]));
 const wantsTurnMetrics = prefs => prefs.showTurnMetrics || (petSupported && prefs.showDesktopPet);
 const wantsPetPhase = prefs => Boolean(petSupported && prefs.showDesktopPet);
@@ -1047,6 +1057,8 @@ if (isMain && (process.env.ANTIGRAVITY_LS_ADDRESS || process.env.ANTIGRAVITY_SID
     desktopPet = createDesktopPet({
       getPrefs: () => settingsStore.read(),
       getContext: getPetContext,
+      getSummaries: getPetSummaries,
+      getActiveIds: getActiveConversationIds,
       getTurn: id => {
         const path = resolveConversationDb(id, false);
         return path ? conversationCache.read(path, true, true) : cloudTelemetryStore.read(id, true);

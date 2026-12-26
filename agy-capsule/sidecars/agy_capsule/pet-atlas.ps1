@@ -1,9 +1,10 @@
-# Pets v2: 8 columns, 11 rows, transparent 192 x 208 cells.
+# Pets v2: 8 columns, 11 rows, transparent 192 x 208 cells (Ren Edition: Row 9 gentle hover smile, Row 10 shy approval hand-raise).
 $petRows = @(
-    @(280,110,110,140,140,320), @(120,120,120,120,120,120,120,220),
+    @(1800,85,115,85,900,1200), @(120,120,120,120,120,120,120,220),
     @(120,120,120,120,120,120,120,220), @(140,140,140,280), @(180,220,500,260,240),
-    @(140,140,140,140,140,140,140,240), @(150,150,150,150,150,260),
-    @(120,120,120,120,120,220), @(150,150,150,150,150,280)
+    @(140,140,140,140,140,140,140,240), @(750,750,800,950,120,750),
+    @(120,120,120,120,120,220), @(260,190,210,320,360,240),
+    @(140,140,140,260), @(1400,260,420,95,115,950)
 )
 $petFrames = @{}
 $petAtlas = $null
@@ -13,7 +14,7 @@ $sheet = $petAssets.Atlas
 if ($sheet) {
     try {
         for ($row = 0; $row -lt $sheet.PixelHeight / 208; $row++) {
-            $count = if (-not $petClips -and $row -lt 9) { $petRows[$row].Count } else { 8 }
+            $count = if (-not $petClips -and $row -lt $petRows.Count) { $petRows[$row].Count } else { 8 }
             for ($col = 0; $col -lt $count; $col++) {
                 $rect = [System.Windows.Int32Rect]::new($col * 192, $row * 208, 192, 208)
                 $crop = [System.Windows.Media.Imaging.CroppedBitmap]::new($sheet, $rect)
@@ -100,7 +101,7 @@ function Update-PetMotion([int]$target, [double]$now, [bool]$motion) {
 }
 
 function Update-AtlasPet([bool]$motion = [System.Windows.SystemParameters]::ClientAreaAnimation) {
-    $state = $script:view.state
+    $state = if ($script:view.animState) { [string]$script:view.animState } else { [string]$script:view.state }
     if ($state -ne $script:petState) {
         $script:petCelebrating = $state -eq 'completed' -and $motion
         $script:petReviewed = $false
@@ -110,11 +111,11 @@ function Update-AtlasPet([bool]$motion = [System.Windows.SystemParameters]::Clie
         'running' { 7 }
         'streaming' { 7 }
         'thinking' { 8 }
-        'approval' { if ($petApprovalFrames.Count -gt 0) { 12 } else { 6 } }
+        'approval' { if ($petApprovalFrames.Count -gt 0) { 12 } elseif (-not $petClips) { 10 } else { 6 } }
         'waiting' { 6 }
         'queued' { 6 }
         'interrupted' { 6 }
-        'completed' { if ($script:petCelebrating) { 4 } elseif ($script:petReviewed) { 0 } else { 8 } }
+        'completed' { if ($script:petCelebrating) { 4 } elseif (-not $petClips -or $script:petReviewed) { 0 } else { 8 } }
         'failed' { 5 }
         default { 0 }
     }
@@ -126,11 +127,11 @@ function Update-AtlasPet([bool]$motion = [System.Windows.SystemParameters]::Clie
         $p = $face.PointFromScreen([System.Windows.Point]::new($cursor.X, $cursor.Y))
         $dx = $p.X - $face.ActualWidth / 2; $dy = $p.Y - $face.ActualHeight / 2
         if ($script:petDragging -or ($dx*$dx + $dy*$dy -lt 125*125)) {
-            # Virtual row: waiting frames 01-04, followed by a held pose.
+            # Virtual row: Ren's Row 9 gentle hover smile (or Row 6 chin-rest in motion mode).
             $row = 11
         }
     }
-    $sourceRow = if ($row -eq 11) { 6 } else { $row }
+    $sourceRow = if ($row -eq 11) { if ($petClips) { 6 } else { 9 } } else { $row }
     $now = $petClock.ElapsedMilliseconds
     if ($row -eq 12) {
         if ($row -ne $script:petRow -or -not $motion) {
