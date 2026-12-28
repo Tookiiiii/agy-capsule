@@ -88,5 +88,35 @@ test('runtime bundle carries the input pet', () => {
   const { code } = buildRuntimeBundle(1);
   assert.ok(code.includes('createInputPetRuntime') && code.includes('applyInputPet'));
   assert.match(INPUT_PET_CSS, /:host\{[^}]*z-index:30\b/, 'input pet paints above the chat fade and composer menu');
+  assert.match(INPUT_PET_CSS, /\.pet:not\(\.custom\)\.st-idle \.img/, 'custom animated WebPs avoid blurry continuous CSS scale transforms');
   assert.doesNotThrow(() => new Function(code));
+});
+
+test('custom input pet loads optional approval state image without affecting sprite or gemini modes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pet-approval-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createPetImageStore(dir);
+  const webp = 'data:image/webp;base64,' + Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8L\x00\x00\x00\x00', 'latin1').toString('base64');
+  assert.deepEqual(store.save('idle', webp), { ok: true });
+  assert.deepEqual(store.save('approval', webp), { ok: true });
+  assert.deepEqual(store.present(), ['idle']);
+  const customImages = readPetImages('custom', store);
+  assert.deepEqual(Object.keys(customImages).sort(), ['approval', 'idle']);
+  const view = buildPetView({ prefs: { ...DEFAULT_SETTINGS, language: 'zh-CN', inputPetKind: 'custom' }, presentation, images: customImages });
+  assert.ok(view.images.approval);
+  assert.equal(view.approvalLabel, '那个…选哪个好呢？');
+  assert.equal(view.approvalReadyTip, '选好啦？点提交吧～');
+});
+
+test('input pet runtime regex matches Chinese and English prompt action buttons cleanly', () => {
+  const { code } = buildRuntimeBundle(1);
+  const m = code.match(/const ACTION_BTN_RE = (\/.*?\/[a-z]*);/);
+  assert.ok(m, 'ACTION_BTN_RE exported in runtime bundle');
+  const re = new Function(`return ${m[1]};`)();
+  for (const ok of ['提交', '提交 ↵', '跳过', '确认', '允许一次', 'Submit', 'Confirm', 'Skip', 'Allow once']) {
+    assert.equal(re.test(ok), true, `expected match for "${ok}"`);
+  }
+  for (const no of ['继续生成更多', '提交记录', 'Summary', '']) {
+    assert.equal(re.test(no), false, `expected no match for "${no}"`);
+  }
 });

@@ -517,7 +517,7 @@ function getPetSummaries() {
 }
 const THEME_HEX = Object.fromEntries(BUBBLE_COLOR_PRESETS.map(p => [p.id, p.hex]));
 const wantsTurnMetrics = prefs => prefs.showTurnMetrics || (petSupported && prefs.showDesktopPet);
-const wantsPetPhase = prefs => Boolean(petSupported && prefs.showDesktopPet);
+const wantsPetPhase = prefs => Boolean((petSupported && prefs.showDesktopPet) || prefs.inputPet);
 
 function readTimeline(convId) {
   const prefs = settingsStore.read();
