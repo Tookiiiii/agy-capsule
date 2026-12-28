@@ -15,8 +15,8 @@ import { startSelfReloadWatcher } from '../agy-capsule/sidecars/agy_capsule/relo
 
 const latest = '1.2.0';
 const verified = { status: 'update', latestVersion: latest, releaseTag: 'v' + latest, releaseUrl: 'https://irrelevant.example/' };
-const archiveUrl = 'https://api.github.com/repos/Lumidarin/agy-capsule/tarball/v' + latest;
-const downloadUrl = 'https://codeload.github.com/Lumidarin/agy-capsule/legacy.tar.gz/refs/tags/v' + latest;
+const archiveUrl = 'https://api.github.com/repos/Tookiiiii/agy-capsule/tarball/v' + latest;
+const downloadUrl = 'https://codeload.github.com/Tookiiiii/agy-capsule/legacy.tar.gz/refs/tags/v' + latest;
 const manifest = version => JSON.stringify({ name: 'agy-capsule', version });
 const sidecar = JSON.stringify({ command: 'node', args: ['server.mjs'], restart_policy: 'always' });
 
@@ -32,8 +32,8 @@ function packageFiles(version = latest) {
 function archive(files = packageFiles(), extra = []) {
   const entries = [
     ['pax_global_header', '52 comment=' + 'a'.repeat(40) + '\n', 'g'],
-    ...Array.from(files, ([name, data]) => ['Lumidarin-agy-capsule-abc/agy-capsule/' + name, data, '0']),
-    ['Lumidarin-agy-capsule-abc/unrelated.txt', 'not a runtime file', '0'],
+    ...Array.from(files, ([name, data]) => ['Tookiiiii-agy-capsule-abc/agy-capsule/' + name, data, '0']),
+    ['Tookiiiii-agy-capsule-abc/unrelated.txt', 'not a runtime file', '0'],
     ...extra,
   ];
   const blocks = [];
@@ -185,8 +185,8 @@ test('invalid downloads and invalid archives never touch the live plugin', async
   const cases = [
     [() => Response.redirect('https://outside.example.test/archive'), 'redirect'],
     [() => new Response('not gzip'), 'archive'],
-    [() => new Response(archive(packageFiles(), [['Lumidarin-agy-capsule-abc/agy-capsule/../traversal.txt', 'invalid', '0']])), 'archive'],
-    [() => new Response(archive(packageFiles(), [['Lumidarin-agy-capsule-abc/agy-capsule/sidecars/agy_capsule/link', '', '2', 'server.mjs']])), 'archive'],
+    [() => new Response(archive(packageFiles(), [['Tookiiiii-agy-capsule-abc/agy-capsule/../traversal.txt', 'invalid', '0']])), 'archive'],
+    [() => new Response(archive(packageFiles(), [['Tookiiiii-agy-capsule-abc/agy-capsule/sidecars/agy_capsule/link', '', '2', 'server.mjs']])), 'archive'],
     [() => new Response(archive(noManifest)), 'incomplete'],
     [() => new Response(archive(noImport)), 'incomplete'],
     [() => new Response(archive(packageFiles('1.1.0'))), 'version'],

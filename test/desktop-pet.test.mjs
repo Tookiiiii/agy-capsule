@@ -166,7 +166,7 @@ function runPetAssetsProbe(psBody, envExtra = {}) {
   return JSON.parse(res.stdout.trim());
 }
 
-test('the bundled motion atlas covers every Windows action at a shared resting pose', { skip: process.platform !== 'win32' }, t => {
+test('the bundled Isuzu Ren atlas (1536x2288) loads natively and yields to user overrides', { skip: process.platform !== 'win32' }, t => {
   const custom = mkdtempSync(join(tmpdir(), 'agy override '));
   t.after(() => rmSync(custom, { recursive: true, force: true }));
   writeFileSync(join(custom, 'idle.png'), makeSolidPng(16, 16));
@@ -176,12 +176,13 @@ test('the bundled motion atlas covers every Windows action at a shared resting p
     $custom = Resolve-DesktopPetAssets $dir $env:PET_OVERRIDE
     [pscustomobject]@{
       mode = $pack.Mode
-      actions = @($pack.Clips.Keys | Sort-Object)
-      start = @($pack.Clips.Values | ForEach-Object { $_.frames[0] } | Sort-Object -Unique)
+      width = $pack.Atlas.PixelWidth
+      height = $pack.Atlas.PixelHeight
+      atlasName = [System.IO.Path]::GetFileName($pack.AtlasPath)
       customMode = $custom.Mode
     } | ConvertTo-Json -Compress
   `, { PET_SCRIPT: petAssetsScript, PET_OVERRIDE: custom });
-  assert.deepEqual(result, { mode: 'motion', actions: [0, 3, 4, 5, 6, 7, 8], start: [0], customMode: 'frames' });
+  assert.deepEqual(result, { mode: 'atlas', width: 1536, height: 2288, atlasName: 'atlas.png', customMode: 'frames' });
 });
 
 test('Windows pet joins clips at rest, releases held poses and preserves the phase of shared actions', { skip: process.platform !== 'win32' }, t => {

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 
-export const REPO = 'Lumidarin/agy-capsule';
+export const REPO = 'Tookiiiii/agy-capsule';
+export const UPSTREAM_REPO = 'Lumidarin/agy-capsule';
 export const RELEASES_URL = `https://github.com/${REPO}/releases`;
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const RELEASES_ATOM_URL = `https://github.com/${REPO}/releases.atom`;

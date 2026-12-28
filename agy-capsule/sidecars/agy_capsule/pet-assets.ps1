@@ -176,14 +176,16 @@ function Resolve-DesktopPetAssets([string]$BuiltinDir, [string]$CustomDir = '') 
         $motion.ApprovalFrames = $approvalFrames
         return $motion
     }
-    $builtinAtlas = Read-PetsV2Atlas (Join-Path $BuiltinDir 'gemini-argon-v2.png')
-    if ($builtinAtlas) {
-        return @{
-            Mode = 'atlas'
-            Atlas = $builtinAtlas.Image
-            AtlasPath = $builtinAtlas.Path
-            FrameDirs = @($BuiltinDir)
-            ApprovalFrames = $approvalFrames
+    foreach ($name in @('atlas.png', 'gemini-argon-v2.png')) {
+        $builtinAtlas = Read-PetsV2Atlas (Join-Path $BuiltinDir $name)
+        if ($builtinAtlas) {
+            return @{
+                Mode = 'atlas'
+                Atlas = $builtinAtlas.Image
+                AtlasPath = $builtinAtlas.Path
+                FrameDirs = @($BuiltinDir)
+                ApprovalFrames = $approvalFrames
+            }
         }
     }
     return @{

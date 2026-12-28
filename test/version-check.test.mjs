@@ -68,7 +68,7 @@ test('manual checks bypass the normal TTL, identify versions and give safe error
   const check = createVersionChecker({
     currentVersion: '1.2.3', getPrefs: () => ({ notifyUpdates: true }), now: () => now, failureTtlMs: 10,
     fetchImpl: async (url, opts) => {
-      assert.equal(url, 'https://api.github.com/repos/Lumidarin/agy-capsule/releases/latest');
+      assert.equal(url, 'https://api.github.com/repos/Tookiiiii/agy-capsule/releases/latest');
       assert.equal(opts.redirect, 'error');
       assert.ok(opts.signal);
       calls++;
@@ -80,7 +80,7 @@ test('manual checks bypass the normal TTL, identify versions and give safe error
   answer = () => release('v1.10.0');
   assert.deepEqual(await nextManual(), {
     status: 'update', currentVersion: '1.2.3', latestVersion: '1.10.0', releaseTag: 'v1.10.0',
-    releaseUrl: 'https://github.com/Lumidarin/agy-capsule/releases/tag/v1.10.0',
+    releaseUrl: 'https://github.com/Tookiiiii/agy-capsule/releases/tag/v1.10.0',
   });
   answer = () => { throw new Error('internal network details'); };
   assert.deepEqual(await nextManual(), { status: 'error', currentVersion: '1.2.3', reason: 'network' });
@@ -273,7 +273,7 @@ test('sidebar renders all three languages, dismisses automatic prompts and repor
   assert.match(UI_HTML, /class="pv-swatch" id="version-capsule" aria-pressed="true" data-active="true" data-toggle-setting="showUpdateCapsule"/);
   assert.match(UI_HTML, /class="version-head" role="status" aria-atomic="true">\s*<strong id="version-available"><\/strong>\s*<a class="version-link" id="version-release"[^>]*><\/a>\s*<p class="version-feedback" id="version-status">/);
   assert.match(UI_HTML, /id="version-release" target="_blank" rel="noopener noreferrer"/);
-  nodes.release.dataset.releasesUrl = 'https://github.com/Lumidarin/agy-capsule/releases';
+  nodes.release.dataset.releasesUrl = 'https://github.com/Tookiiiii/agy-capsule/releases';
   assert.doesNotMatch(UI_HTML, /id="version-instructions"/);
   const copied = [];
   const root = {
@@ -285,7 +285,7 @@ test('sidebar renders all three languages, dismisses automatic prompts and repor
   const saved = [];
   const installs = [];
   let resolveInstall;
-  const update = { status: 'update', currentVersion: '1.0.0', latestVersion: '2.0.0', releaseUrl: 'https://github.com/Lumidarin/agy-capsule/releases/tag/v2.0.0' };
+  const update = { status: 'update', currentVersion: '1.0.0', latestVersion: '2.0.0', releaseUrl: 'https://github.com/Tookiiiii/agy-capsule/releases/tag/v2.0.0' };
   let reply = update;
   const { dictionaries } = createPresentation();
   let language, notifyState = true, capsuleState = true;
@@ -607,11 +607,11 @@ test('version checker falls back to releases.atom when api.github.com is rate-li
   const atomXml = `<?xml version="1.0" encoding="UTF-8"?>
     <feed xmlns="http://www.w3.org/2005/Atom">
       <entry>
-        <link rel="alternate" type="text/html" href="https://github.com/Lumidarin/agy-capsule/releases/tag/v1.7.0-beta.1"/>
+        <link rel="alternate" type="text/html" href="https://github.com/Tookiiiii/agy-capsule/releases/tag/v1.7.0-beta.1"/>
         <content type="html">&lt;p&gt;Prerelease&lt;/p&gt;</content>
       </entry>
       <entry>
-        <link rel="alternate" type="text/html" href="https://github.com/Lumidarin/agy-capsule/releases/tag/v1.6.9"/>
+        <link rel="alternate" type="text/html" href="https://github.com/Tookiiiii/agy-capsule/releases/tag/v1.6.9"/>
         <content type="html">&lt;h3&gt;中文&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;&lt;strong&gt;更新提醒&lt;/strong&gt;：&lt;ul&gt;&lt;li&gt;支持 Atom 回退（abc1234）。&lt;/li&gt;&lt;/ul&gt;&lt;/li&gt;&lt;/ul&gt;&lt;h3&gt;English&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;&lt;strong&gt;Update alerts&lt;/strong&gt;:&lt;ul&gt;&lt;li&gt;Added Atom fallback (abc1234).&lt;/li&gt;&lt;/ul&gt;&lt;/li&gt;&lt;/ul&gt;</content>
       </entry>
     </feed>`;

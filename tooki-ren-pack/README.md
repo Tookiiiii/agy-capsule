@@ -1,48 +1,37 @@
-# Tooki's Isuzu Ren Edition (`tooki-ren-edition`)
+# Tooki's Isuzu Ren Edition (`Tookiiiii/agy-capsule`)
 
-Personal customized backup based on `Lumidarin/agy-capsule` `v2.0.1` (`5aadf8d`, which already includes upstream PR #58, #59, #64, and #65).
+Self-hosted personal fork of [`Lumidarin/agy-capsule`](https://github.com/Lumidarin/agy-capsule) (synced through upstream **`v2.0.2`**), with the bundled pixel cat and Gemini pets removed and replaced natively by hand-drawn pencil/crayon **Isuzu Ren (五十铃怜)** across both desktop and input-bar pets.
 
-## Included Customizations
+## What's Built-In
 
-### 1. Hand-Drawn Pencil/Crayon Isuzu Ren (五十铃怜) Dual Pet Pack
-- **Desktop Pet Atlas (`1536×2288`, 8×11 cells, CAS luminance HD enhanced)**:
-  - Row 0: Idle standing with gentle ~4.2s blink cadence
-  - Row 3: Greeting wave
-  - Row 4: Happy flower jump (`completed`)
-  - Row 5: Tearful worried expression (`failed`)
-  - Row 6: Chin-resting thinking (`waiting` / `queued`)
-  - Row 7: Sitting laptop working (`running` / `streaming`)
-  - Row 8: Lying prone flipping big book (`thinking` — broadened to local file/search tools, web search, and planner thinking)
-  - Row 9: Hover gentle blush closed-mouth smile (separated from Row 6 via virtual Row 11)
-  - Row 10: **Waiting for Approval (`approval`)** — blushing & shyly raising one hand (6-frame lift + calm blink loop)
-- **Input Pet HD Lossless Animated WebPs (`304×286`, tight-cropped + chroma-defringed + CAS luminance sharpened + lossless `VP8L`)**:
-  - `pet-idle.webp`, `pet-done.webp`, `pet-failed.webp`, `pet-sleeping.webp`
-  - `pet-running.webp`: Quietly sketching notes with a wooden pencil on a cream notepad (seamless `B124 + A3` splice with progressive writing lines and gentle half-blink smile)
-  - `pet-approval.webp`: Blushing & shyly raising one small hand (`Ask A`) whenever a question/approval card pops up
+### 1. Native Dual Isuzu Ren (五十铃怜) Pets (No Extra Pets Bundled)
+- **Built-in Desktop Pet (`agy-capsule/sidecars/agy_capsule/pet-assets/atlas.png`, `1536×2288` CAS HD 11-row atlas)**:
+  - Idle slow blink, greeting wave, flower celebrate, tearful worried (`failed`), chin-rest thinking (`waiting`/`queued`), sitting laptop working (`running`/`streaming`), lying prone flipping big book (`thinking`), Row 9 gentle blush hover smile, and Row 10 blushing shy hand-raise (`approval`).
+  - User overrides under `~/.gemini/config/agy-capsule/desktop-pet/` still take priority if present.
+- **Built-in Input Pet (`agy-capsule/sidecars/agy_capsule/input-pet/ren/*.webp`, 6 states, `304×286` tight-crop CAS lossless `VP8L`)**:
+  - `idle.webp`, `done.webp`
+  - `running.webp`: Quietly sketching notes with a wooden pencil on a cream notepad (`B124 + A3` seamless splice)
+  - `approval.webp`: Blushing & shyly raising one small hand (`Ask A`) when a question/approval card appears
+  - `failed.webp`: Single-play (`loop_count = 1`) slump onto folded arms with replay-safe blob URL on repeated errors (no sit-up looping)
+  - `sleeping.webp`: Gentle 4.0s slow breathing (`≤ 3.6px` lift, arms pinned) with hand-drawn floating `z → z Z → z Z Z`
+  - Pixel-grid snapped HiDPI rendering (`devicePixelRatio` aligned, zero blurry continuous CSS scale transforms) + `v2.0.2` horizontal drag-to-reposition.
 
-### 2. Crisp Input Pet Rendering & Interactive Ren Speech-Bubble Question Card
-- Eliminates blurry Chromium GPU scaling on custom animated WebPs (disables redundant continuous `breathe`/`bob` CSS transforms for `custom` pets and snaps coordinates directly to physical `devicePixelRatio` pixels without fractional `translateY(-90%)` offsets).
-- Auto-detects Antigravity question/approval cards docked above the composer (`MutationObserver` + `turnQueue.hasApprovalWait` via `wantsPetPhase`) and transforms them into **Ren's luminous lavender-cobalt rounded thought-bubble**:
-  - Smoothly shrinks the card horizontally on desktop widths (or lifts it above Ren on narrow panes) so the bottom-right `提交` / `Submit` button is **never** blocked.
-  - Adds two gently bobbing frosted-glass mini-bubbles (`11px → 6px`) floating toward Ren, switching Ren into `pet-approval.webp`.
-  - Live micro-reactions: choosing an option makes Ren gently nod with `「嗯嗯，记下来啦～」`, hovering `提交` makes her wiggle expectantly with `「选好啦？点提交吧～」`, and clicking Ren pulses the bubble's lavender-cobalt glow.
+### 2. Interactive Ren Thought-Bubble Question Card
+- Auto-detects Antigravity question/approval cards above the composer (`MutationObserver` + `turnQueue.hasApprovalWait`) and styles them as a symmetrical lavender-cobalt glowing rounded card with two gently bobbing frosted-glass mini-bubbles (`11px → 6px`) floating toward shy-hand-raising Ren — never blocking the bottom-right `提交` / `Submit` button.
+- Micro-reactions on option selection (`「嗯嗯，记下来啦～」`), Submit-hover (`「选好啦？点提交吧～」`), and clicking Ren (pulses the bubble glow).
 
-### 3. Multi-Task Priority Scheduler (Scheme A)
-- Reads Antigravity's global `conversation_summaries.db` (fingerprint-cached via `sqlitePairStamp`) to track all active/recently-finished top-level conversations (`nesting_depth = 0`) and roll up child subagents (`nesting_depth > 0`) onto their parent task.
-- Priority order: **`approval` (needs user answer/permission) > unread `failed` > active working (prefers focused chat) > unread `completed` > focused fallback**.
-- Instant `approval` detection for explicit user-wait signals (`status = 9`, in-memory buffered `ask_question`, `notify_user` `BlockedOnUser`, and `write_file`/`edit_file` `RequestFeedback`, plus `conversation_summaries.db` `WAITING` status).
-- Reopens Antigravity foreground window cleanly when closed to tray (`Launch-AntigravityForeground`), and omits the post-completion Row 8 book flash on Ren's Pets v2 atlas.
-- Brief ~2.6s celebrate animation when a background task finishes while another task is still running.
-- Per-task unread acknowledgement and click-to-jump to the highest-priority background conversation (with multi-window fallback in `deck_injector.mjs`), plus right-click menu controls to pin a chat or toggle `全局多任务（自动）` / `仅跟随当前对话`.
+### 3. Multi-Task Desktop Pet Scheduler (Scheme A) & HiDPI Polish
+- Reads `conversation_summaries.db` to track all active/recently-finished top-level conversations (`approval > unread failed > active working > unread completed > focused`), rolls up subagents, reopens foreground Antigravity from tray, and uses a hover-only compact ClearType bubble with Per-Monitor DPI v2 + 1:1 physical pixel lock.
 
-### 4. Native High-DPI Clarity & Hover-Only Bubble
-- Enables **Per-Monitor DPI Awareness v2** before WPF initialization (`desktop_pet.ps1`) and separates `DropShadowEffect` from bubble text so fonts render with crisp ClearType vectors.
-- Exact **1:1 physical pixel lock** on high-DPI displays (`>= 115%`, e.g. `153.6×166.4` DIPs = `192×208` physical pixels at 125% DPI) in `pet-atlas.ps1` to eliminate fractional resampling blur.
-- Compact bubble tucked neatly above Ren's hair and **hidden by default**, appearing smoothly only when hovering over Ren.
+### 4. Self-Hosted Update Source & Upstream Tracking
+- `version_check.mjs` points `REPO` to `Tookiiiii/agy-capsule` (keeping `UPSTREAM_REPO = 'Lumidarin/agy-capsule'`) so auto-updates never overwrite this fork with upstream.
+- To inspect new upstream commits anytime:
+  ```powershell
+  git fetch upstream
+  git log --oneline v2.0.2..upstream/main
+  ```
 
-## One-Click Restore (Windows)
-
-After an upstream `agy-capsule` hot update or fresh install, run from this branch:
+## One-Click Local Sync (Windows)
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tooki-ren-pack\restore-tooki-ren.ps1

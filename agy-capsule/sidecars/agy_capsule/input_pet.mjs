@@ -1,18 +1,17 @@
-// The input pet follows the conversation: idle, working, done, error, asleep and approval/question prompts.
+// The input pet follows the conversation: idle, writing notes, asking questions, done, error and asleep.
+// Native built-in character: hand-drawn Isuzu Ren (6 lossless animated WebPs), with optional per-state custom overrides.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createWallpaperStore } from './launch_panel.mjs';
 
-export const PET_STATES = ['idle', 'running', 'done', 'failed', 'sleeping'];
-export const PET_OPTIONAL_STATES = ['approval'];
+export const PET_STATES = ['idle', 'running', 'done', 'failed', 'sleeping', 'approval'];
 export const PET_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 
 // One picture per state, kept beside settings.json as pet-<state>.<ext>.
 export function createPetImageStore(directory = join(homedir(), '.gemini', 'config', 'agy-capsule')) {
-  const allStates = [...PET_STATES, ...PET_OPTIONAL_STATES];
-  const stores = Object.fromEntries(allStates.map(state => [state, createWallpaperStore(directory, 'pet-' + state, PET_IMAGE_MAX_BYTES)]));
+  const stores = Object.fromEntries(PET_STATES.map(state => [state, createWallpaperStore(directory, 'pet-' + state, PET_IMAGE_MAX_BYTES)]));
   return {
     read(state) { return stores[state]?.read() ?? null; },
     save(state, dataUrl) { return stores[state] ? stores[state].save(dataUrl) : { error: 'state' }; },
@@ -21,18 +20,21 @@ export function createPetImageStore(directory = join(homedir(), '.gemini', 'conf
   };
 }
 
-// Only load the bundled WebPs on first use. User uploads stay in their own store.
-let geminiImages;
+// Built-in Isuzu Ren lossless animated WebPs (loaded lazily once and reused).
+let renImages;
+function loadBundledRenImages() {
+  return renImages ??= Object.fromEntries(PET_STATES.map(state => {
+    const bytes = readFileSync(new URL(`./input-pet/ren/${state}.webp`, import.meta.url));
+    const key = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    return [state, { key, dataUrl: 'data:image/webp;base64,' + bytes.toString('base64') }];
+  }));
+}
+
 export function readPetImages(kind, customStore) {
-  if (kind === 'gemini') {
-    return geminiImages ??= Object.fromEntries(PET_STATES.map(state => {
-      const bytes = readFileSync(new URL(`./input-pet/gemini/${state}.webp`, import.meta.url));
-      const key = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
-      return [state, { key, dataUrl: 'data:image/webp;base64,' + bytes.toString('base64') }];
-    }));
-  }
-  const images = {};
-  if (kind === 'custom') for (const state of [...PET_STATES, ...PET_OPTIONAL_STATES]) {
+  const bundled = loadBundledRenImages();
+  if (kind !== 'custom' || !customStore) return bundled;
+  const images = { ...bundled };
+  for (const state of PET_STATES) {
     const image = customStore.read(state);
     if (image) images[state] = image;
   }
@@ -43,14 +45,14 @@ export function readPetImages(kind, customStore) {
 export function buildPetView({ prefs = {}, presentation, images = {} }) {
   const t = presentation.dictionaries[prefs.language] || presentation.dictionaries.en;
   const label = key => t[key] ?? presentation.dictionaries.en[key] ?? key;
-  const kind = prefs.inputPetKind ?? 'sprite';
+  const kind = prefs.inputPetKind === 'custom' ? 'custom' : 'ren';
   return {
-    size: Number(prefs.inputPetSize) || 56,
+    size: Number(prefs.inputPetSize) || 64,
     position: prefs.inputPetPosition ?? 100,
     preferSide: prefs.inputPetPreferSide === true,
     kind,
     sprite: SPRITE,
-    images: kind === 'sprite' ? {} : Object.fromEntries(Object.entries(images).map(([state, image]) => [state, image.key])),
+    images: Object.fromEntries(Object.entries(images).map(([state, image]) => [state, image.key])),
     labels: Object.fromEntries(PET_STATES.map(state => [state, label('pet_' + state)])),
     approvalLabel: label('pet_approval'),
     approvalPromptTip: label('pet_approval_tip'),
@@ -62,129 +64,31 @@ export const petSignature = view => createHash('sha256').update(JSON.stringify(v
 
 export const INPUT_PET_CSS = `
 :host{all:initial;position:absolute;z-index:30;display:block;pointer-events:none;transition:left .22s cubic-bezier(.2,.8,.2,1)}
-.pet{position:relative;width:100%;pointer-events:auto;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
-.pet svg{display:block;width:100%;height:auto;overflow:visible;image-rendering:pixelated}
-.pet.dark svg{filter:drop-shadow(0 0 1px rgba(255,255,255,.55))}
+:host([data-dragging]){transition:none}
+.pet{position:relative;width:100%;pointer-events:auto;cursor:grab;touch-action:none;user-select:none;-webkit-tap-highlight-color:transparent}
+:host([data-dragging]) .pet{cursor:grabbing}
 .pet img{display:block;width:100%;height:auto;object-fit:contain;backface-visibility:hidden}
 .img{position:relative;transform-origin:50% 100%}
 .img .leaving{position:absolute;bottom:0;left:0;width:100%;pointer-events:none}
-.head,.eyes,.zz,.drop,.heart,.spark,.img{transform-box:fill-box}
-.head{transform-origin:50% 100%}
-.eyes{transform-origin:50% 50%}
-.open,.happy,.shut,.half,.zz,.drop,.heart,.frown,.spark{opacity:0}
-.st-running .spark{opacity:1}
-.st-failed .mouth{opacity:0}.st-failed .frown{opacity:1}
-.st-idle .open,.st-running .open,.st-approval .open{opacity:1}
-.st-done .happy{opacity:1}
-.st-sleeping .shut{opacity:1}
-.st-failed .half,.st-failed .drop{opacity:1}
-.st-sleeping .zz{opacity:1}
 .tip{position:absolute;right:0;bottom:calc(100% + 4px);white-space:nowrap;font:11px/1.4 system-ui,sans-serif;padding:3px 9px;border-radius:999px;
   background:var(--tip-bg,#fff);color:var(--tip-fg,#333);box-shadow:0 2px 10px rgba(0,0,0,.14);border:1px solid var(--tip-bd,transparent);
   opacity:0;transform:translateY(3px);transition:opacity .15s,transform .15s;pointer-events:none}
 .pet:hover .tip,.pet:focus-visible .tip,.pet.tip-flash .tip{opacity:1;transform:none}
 .pet:focus-visible{outline:none}
 @media (prefers-reduced-motion:no-preference){
-  .st-idle .eyes,.st-approval .eyes{animation:blink 4.6s infinite}
-  .st-idle .head{animation:breathe 3.6s ease-in-out infinite}
-  .st-running .spark{animation:twinkle .5s steps(2) infinite}
-  .st-running .head{animation:bob .5s steps(1,end) infinite}
-  .st-done .head,.st-done .img{animation:hop .5s ease-out 2}
-  .st-failed .drop{animation:drip 1.8s ease-in infinite}
-  .st-sleeping .head{animation:breathe 5s ease-in-out infinite}
-  .st-sleeping .zz{animation:float 3s ease-in-out infinite}
-  .pet:not(.custom).st-running .img{animation:bob .64s ease-in-out infinite}
-  .pet:not(.custom).st-idle .img{animation:breathe 3.6s ease-in-out infinite}
-  .poke .head,.poke .img{animation:hop .4s ease-out 1}
-  .poke .heart{animation:heart .9s ease-out 1}
-  .react .head,.react .img{animation:ren-nod .32s cubic-bezier(.22,1,.36,1) 1}
-  .expect .head,.expect .img{animation:ren-expect .56s ease-in-out infinite}
+  .st-done .img{animation:hop .5s ease-out 2}
+  .poke .img{animation:hop .4s ease-out 1}
+  .react .img{animation:ren-nod .32s cubic-bezier(.22,1,.36,1) 1}
+  .expect .img{animation:ren-expect .56s ease-in-out infinite}
 }
-@keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
-@keyframes twinkle{0%{opacity:1}100%{opacity:.15}}
-@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.03,.98)}}
-@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-2px)}}
 @keyframes hop{0%,100%{transform:translateY(0)}40%{transform:translateY(-7px)}}
 @keyframes ren-nod{0%,100%{transform:translateY(0)}45%{transform:translateY(-3.5px)}}
 @keyframes ren-expect{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.5px)}}
-@keyframes drip{0%{transform:translateY(-2px);opacity:0}30%{opacity:1}100%{transform:translateY(5px);opacity:0}}
-@keyframes float{0%{transform:translate(0,2px);opacity:0}30%{opacity:1}100%{transform:translate(3px,-6px);opacity:0}}
-@keyframes heart{0%{transform:translateY(2px) scale(.6);opacity:0}30%{opacity:1}100%{transform:translateY(-9px) scale(1);opacity:0}}
 `;
 
-// The built-in sprite: a slim 32×24 pixel cat in profile, the Gemini character as a cat: blue-violet
-// fur, pink ears and nose, odd eyes (red and gold). It stands on the input box's top edge.
-export const SPRITE = { width: 32, height: 24, edge: 21.6 };
-const PALETTE = {
-  O: '#2a2350', E: '#6064e2', I: '#f3a6c0', H: '#6b6ff0', h: '#4c4fc9', L: '#a0a8ff', K: '#c48cf0',
-  M: '#8d93a8', m: '#4b5063', V: '#8a5cf5', v: '#cdaaff', S: '#ffe3d6', s: '#f2c4b6',
-  T: '#ffd76a', t: '#7fe3e0', G: '#3f3f55', g: '#c3c5d0', C: '#eceaff', N: '#f07c9c', B: '#ff9fb2', W: '#ffffff',
-  R: '#e2445c', r: '#9b2140', Y: '#f0b43a', y: '#a8701c', D: '#8cc4f5', Z: '#6064e2', P: '#f06b7c', X: '#ffd76a',
-};
-const SPRITE_ROWS = [
-  '................................',
-  '...O............................',
-  '...OO....OO.....................',
-  '...OHO..OHIO.............OOO....',
-  '...OIHOOHHIO..............HH....',
-  '...OHHHHHHHO..............HHO...',
-  '...OHHHHHHHO..............HHO...',
-  '..OHHHHHHHHO..............HHO...',
-  '..OHHHHHHHHO..............HO....',
-  '...OHHHHHHHO..............HO....',
-  '...OHHIHHHHO..OOOOOO.....HOH....',
-  '....OOOOHHHHOOHHHHHHOOO.HOH.....',
-  '........OHHHHHHHHHHHHHHOHH......',
-  '.........OHHHHHHHHHHHHHHO.......',
-  '.........OHHHHHHHHHHHHHHO.......',
-  '.........OHOHHHHHHHHHHOHO.......',
-  '.........HH.HHOOOOOOHH.HH.......',
-  '.........HH.HH......HH.HH.......',
-  '.........HH.HH......HH.HH.......',
-  '.........HH.HH......HH.HH.......',
-  '.........HH.HH......HH.HH.......',
-  '.........OO.OO......OO.OO.......',
-  '................................',
-  '................................',
-];
-// Face and effect layers, switched by mood: { colour: [[x, y], …] }.
-const SPRITE_LAYERS = {
-  open: { R: [[4, 8], [4, 9]], Y: [[8, 8], [8, 9]], W: [] },
-  happy: { O: [[3, 9], [4, 8], [5, 9], [7, 9], [8, 8], [9, 9]] },
-  shut: { O: [[3, 8], [4, 9], [5, 8], [7, 8], [8, 9], [9, 8]] },
-  half: { O: [[3, 7], [4, 7], [8, 7], [9, 7]], R: [[4, 9]], Y: [[8, 9]] },
-  mouth: { O: [[5, 11], [6, 11], [7, 11]] },
-  frown: { O: [[5, 12], [6, 11], [7, 12]] },
-  blush: {  },
-  drop: { D: [[13, 4], [12, 5], [13, 5], [14, 5], [13, 6]] },
-  zz: { Z: [[13, 0], [14, 0], [15, 0], [16, 0], [15, 1], [14, 2], [13, 3], [14, 3], [15, 3], [16, 3], [17, -3], [18, -3], [19, -3], [18, -2], [17, -1], [18, -1], [19, -1]] },
-  heart: { P: [[5, -4], [6, -4], [8, -4], [9, -4], [4, -3], [5, -3], [6, -3], [7, -3], [8, -3], [9, -3], [10, -3], [5, -2], [6, -2], [7, -2], [8, -2], [9, -2], [6, -1], [7, -1], [8, -1], [7, 0]] },
-  spark: { X: [[1, 15], [0, 16], [1, 16], [2, 16], [1, 17], [30, 9], [29, 10], [30, 10], [31, 10], [30, 11]] },
-};
-function pixelSvg() {
-  const unit = 64 / SPRITE.width, height = SPRITE.height * unit;
-  const rect = (x, y, w, fill) => `<rect x="${(x * unit).toFixed(2)}" y="${(y * unit).toFixed(2)}" width="${(w * unit + 0.05).toFixed(2)}" height="${(unit + 0.05).toFixed(2)}" fill="${fill}"/>`;
-  let body = '', hands = '';
-  SPRITE_ROWS.forEach((row, y) => {
-    for (let x = 0; x < row.length; x++) {
-      if (row[x] === '.') continue;
-      let w = 1;
-      while (row[x + w] === row[x]) w++;
-      // The paw tips: kept as their own group, moving with the rest of the cat.
-      if (y >= Math.floor(SPRITE.edge)) hands += rect(x, y, w, PALETTE[row[x]]);
-      else body += rect(x, y, w, PALETTE[row[x]]);
-      x += w - 1;
-    }
-  });
-  const layer = name => `<g class="${name}">${Object.entries(SPRITE_LAYERS[name]).map(([k, pixels]) => pixels.map(([x, y]) => rect(x, y, 1, PALETTE[k])).join('')).join('')}</g>`;
-  return `<svg viewBox="0 0 64 ${height.toFixed(2)}" shape-rendering="crispEdges" aria-hidden="true">
-${layer('zz')}${layer('heart')}${layer('spark')}
-<g class="head">${body}${layer('blush')}<g class="eyes">${layer('open')}${layer('happy')}${layer('shut')}${layer('half')}</g>${layer('mouth')}${layer('frown')}${layer('drop')}<g class="hands">${hands}</g></g>
-</svg>`;
-}
-export const PET_SPRITE_SVG = pixelSvg();
-// The same pixels, for tools that export the desktop pet frames (scripts/render-pet-assets.py).
-export const SPRITE_ART = { rows: SPRITE_ROWS, layers: SPRITE_LAYERS, palette: PALETTE };
+// Default geometry matches the bundled 304×286 Isuzu Ren lossless WebPs (resting edge at 90.0%).
+export const SPRITE = { width: 304, height: 286, edge: 257.4 };
+export const PET_SPRITE_SVG = '';
 
 // Runs in the host page; serialized into the deck bundle, so it uses no imports.
 export function createInputPetRuntime(cssText, spriteSvg) {
@@ -192,6 +96,7 @@ export function createInputPetRuntime(cssText, spriteSvg) {
   let host = null, container = null, restorePosition = null, resize = null, domObs = null, rendered = '';
   let lastRunning = new Map(), doneUntil = 0, pokeTimer = 0, reactTimer = 0, tipFlashTimer = 0, pulseTimer = 0, cardRaf = 0;
   let currentBox = null, currentState = 'idle', lastEntry = null;
+  let drag = null, suppressClick = false, pending = null, revision = 0;
   let activeCard = null, activeCardListeners = null, activeBubbleMode = '', activeDotsEl = null;
   let bubbleStyleEl = null, failedBlobUrl = '';
   const SLEEP_AFTER_MS = 10 * 60_000;
@@ -373,7 +278,70 @@ export function createInputPetRuntime(cssText, spriteSvg) {
     card.style.removeProperty('--agy-ren-ml');
     setExpect(false);
   };
+  const cleanupDrag = () => {
+    window.removeEventListener('pointermove', moveDrag, true);
+    window.removeEventListener('pointerup', finishDrag, true);
+    window.removeEventListener('pointercancel', finishDrag, true);
+    window.removeEventListener('blur', cancelDrag);
+    drag = null;
+  };
+  const cancelDrag = () => {
+    const d = drag;
+    cleanupDrag();
+    if (!d || !host) return;
+    if (d.moving) {
+      host.removeAttribute('data-dragging');
+      if (host.hasPointerCapture?.(d.id)) host.releasePointerCapture(d.id);
+    }
+    place();
+  };
+  const startDrag = event => {
+    suppressClick = false;
+    if (!event.isPrimary || event.button !== 0 || drag || !currentBox) return;
+    const rect = host.getBoundingClientRect();
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, box: currentBox, moving: false };
+    window.addEventListener('pointermove', moveDrag, true);
+    window.addEventListener('pointerup', finishDrag, true);
+    window.addEventListener('pointercancel', finishDrag, true);
+    window.addEventListener('blur', cancelDrag);
+  };
+  const moveDrag = event => {
+    if (!drag || event.pointerId !== drag.id || !host?.isConnected) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!drag.moving && Math.hypot(dx, dy) < 5) return;
+    if (!drag.moving) {
+      drag.moving = true; suppressClick = true;
+      try { host.setPointerCapture(event.pointerId); } catch { cleanupDrag(); place(); return; }
+      host.style.transform = 'none';
+      host.setAttribute('data-dragging', '');
+    }
+    event.preventDefault(); event.stopImmediatePropagation();
+    const area = container.getBoundingClientRect();
+    host.style.left = Math.round(drag.left + dx - area.left + container.scrollLeft) + 'px';
+    host.style.top = Math.round(drag.top + dy - area.top + container.scrollTop) + 'px';
+  };
+  const finishDrag = event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const d = drag;
+    cleanupDrag();
+    if (!d.moving) return;
+    event.stopImmediatePropagation();
+    if (event.cancelable) event.preventDefault();
+    host.removeAttribute('data-dragging');
+    if (host.hasPointerCapture?.(event.pointerId)) host.releasePointerCapture(event.pointerId);
+    if (event.type === 'pointerup' && d.box === currentBox && currentBox?.isConnected) {
+      const box = currentBox.getBoundingClientRect(), size = Math.min(view.size, box.width);
+      const range = box.width - size;
+      const left = d.left + event.clientX - d.x;
+      const position = range > 0 ? Math.round(Math.min(1, Math.max(0, (left - box.left) / range)) * 100) : view.position;
+      view = { ...view, position, preferSide: false };
+      pending = { rev: ++revision, patch: { inputPetPosition: position, inputPetPreferSide: false } };
+    }
+    place();
+  };
   const remove = () => {
+    cleanupDrag();
+    suppressClick = false;
     clearCard();
     if (cardRaf) { cancelAnimationFrame(cardRaf); cardRaf = 0; }
     domObs?.disconnect();
@@ -523,9 +491,8 @@ export function createInputPetRuntime(cssText, spriteSvg) {
     activeCardListeners = { onClick, onInput, onOver, onOut };
   };
   const labelFor = state => state === 'approval'
-    ? (view?.approvalLabel || view?.labels?.idle || '')
+    ? (view?.approvalLabel || view?.labels?.approval || view?.labels?.idle || '')
     : (view?.labels?.[state] || view?.labels?.idle || '');
-  // The conversation's own record decides the mood; "done" is the moment a running turn ends cleanly.
   const stateOf = (data, conversationId, hasQuestionCard) => {
     const now = Date.now();
     const awaitingApproval = hasQuestionCard || data?.turnQueue?.hasApprovalWait === true;
@@ -562,7 +529,6 @@ export function createInputPetRuntime(cssText, spriteSvg) {
     const boxRect = box.getBoundingClientRect();
     const renderedH = renderedHeightOf(size);
     const edgeFrac = side ? 1 : (view.sprite.edge / view.sprite.height);
-    // Reserve space for Ren + two floating frosted thought-bubbles (11px -> 6px) with airy spacing.
     const reserve = Math.round(size + 32);
     const mode = side ? 'side-outer' : (boxRect.width - reserve >= 340 ? 'side' : 'above');
     activeBubbleMode = mode;
@@ -589,7 +555,7 @@ export function createInputPetRuntime(cssText, spriteSvg) {
     return true;
   };
   const place = () => {
-    if (!host || !currentBox?.isConnected) return;
+    if (!host || !currentBox?.isConnected || drag?.moving) return;
     const area = container.getBoundingClientRect(), box = currentBox.getBoundingClientRect();
     const gap = 8;
     const side = view.preferSide && area.right - box.right >= view.size + 2 * gap;
@@ -614,7 +580,7 @@ export function createInputPetRuntime(cssText, spriteSvg) {
     host.style.top = snap(topPx) + 'px';
     host.style.transform = 'none';
   };
-  const pictureFor = state => view.kind === 'sprite' ? '' : (images[state] || images.idle || '');
+  const pictureFor = state => images[state] || images.idle || '';
   const revokeFailedUrl = (immediate = false) => {
     const old = failedBlobUrl;
     if (!old) return;
@@ -650,9 +616,8 @@ export function createInputPetRuntime(cssText, spriteSvg) {
     const tipColors = dark
       ? '--tip-bg:rgba(36,41,58,.94);--tip-fg:#eef2ff;--tip-bd:rgba(164,186,255,.45)'
       : '--tip-bg:rgba(255,255,255,.96);--tip-fg:#2b3042;--tip-bd:rgba(94,130,238,.38)';
-    const customCls = view.kind === 'custom' ? ' custom' : '';
     const txt = labelFor(state);
-    return `<style>${cssText}</style><div class="pet st-${state}${dark ? ' dark' : ''}${customCls}" style="${tipColors}" tabindex="0" role="img" aria-label="${esc(txt)}"><span class="tip">${esc(txt)}</span>${body}</div>`;
+    return `<style>${cssText}</style><div class="pet st-${state}${dark ? ' dark' : ''}" style="${tipColors}" tabindex="0" role="img" aria-label="${esc(txt)}"><span class="tip">${esc(txt)}</span>${body}</div>`;
   };
   const bindImgLoad = () => {
     const img = host?.shadowRoot?.querySelector('.img img');
@@ -706,6 +671,13 @@ export function createInputPetRuntime(cssText, spriteSvg) {
       host = document.createElement('div');
       host.setAttribute('data-agy-input-pet', '');
       host.attachShadow({ mode: 'open' });
+      host.shadowRoot.addEventListener('pointerdown', startDrag);
+      host.addEventListener('click', event => {
+        if (!suppressClick) return;
+        suppressClick = false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, true);
       host.shadowRoot.addEventListener('click', () => {
         const pet = host?.shadowRoot.querySelector('.pet');
         if (!pet) return;
@@ -731,6 +703,7 @@ export function createInputPetRuntime(cssText, spriteSvg) {
       domObs.observe(container, { childList: true, subtree: true });
     }
     if (currentBox !== box) {
+      if (drag) cancelDrag();
       if (currentBox) resize?.unobserve(currentBox);
       currentBox = box;
       resize?.observe(box);
@@ -766,6 +739,8 @@ export function createInputPetRuntime(cssText, spriteSvg) {
     sync,
     apply(next, nextImages, nextSig) {
       view = next && typeof next === 'object' ? next : null;
+      if (view && pending) view = { ...view, position: pending.patch.inputPetPosition, preferSide: false };
+      if (!view) pending = null;
       images = {};
       for (const [state, url] of Object.entries(nextImages || {})) if (typeof url === 'string' && url.startsWith('data:image/')) images[state] = url;
       sig = view ? String(nextSig || '') : '';
@@ -773,7 +748,8 @@ export function createInputPetRuntime(cssText, spriteSvg) {
       if (!view) remove();
       return true;
     },
-    state() { return { sig, mood: currentState }; },
+    state() { return { sig, mood: currentState, pending }; },
+    ack(rev) { if (pending?.rev === rev) pending = null; },
     dispose() {
       view = null;
       lastEntry = null;

@@ -1,6 +1,10 @@
 # Third-party notices
 
-## Gemini pets
+## Fork pet assets (Isuzu Ren Edition)
+
+本自用魔改分支（`Tookiiiii/agy-capsule`）已移除原上游仓库中的像素猫与 Gemini 娘桌宠素材，改以个人非商用的手绘风五十铃怜（Isuzu Ren）素材作为双端内置桌宠（`agy-capsule/sidecars/agy_capsule/pet-assets/atlas.png` 与 `agy-capsule/sidecars/agy_capsule/input-pet/ren/*.webp`）。角色「五十铃怜」版权归《魔法纪录 魔法少女小圆外传》原作方所有，本分支素材仅供个人学习与非商业自用。
+
+## Upstream Gemini pets (removed in this fork)
 
 Gemini 娘的角色原作出自 [ZipZipPipe](https://space.bilibili.com/4168597) 的[《所有的AI们，和OpenCode》](https://www.bilibili.com/opus/1233069202138464289)。agy-capsule 将原作立绘改编为坐在笔记本电脑前的半身像，制作了七组桌宠动画和预览动图。
 
