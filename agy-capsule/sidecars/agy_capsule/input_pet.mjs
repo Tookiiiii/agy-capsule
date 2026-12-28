@@ -193,7 +193,7 @@ export function createInputPetRuntime(cssText, spriteSvg) {
   let lastRunning = new Map(), doneUntil = 0, pokeTimer = 0, reactTimer = 0, tipFlashTimer = 0, pulseTimer = 0, cardRaf = 0;
   let currentBox = null, currentState = 'idle', lastEntry = null;
   let activeCard = null, activeCardListeners = null, activeBubbleMode = '', activeDotsEl = null;
-  let bubbleStyleEl = null;
+  let bubbleStyleEl = null, failedBlobUrl = '';
   const SLEEP_AFTER_MS = 10 * 60_000;
   const ACTION_BTN_RE = /^(?:(?:提交|确认|确定|允许|批准|跳过|拒绝|继续|总是允许|允许一次|全部允许)(?:\s|$|[↵⏎(（!！])|(?:Submit|Confirm|Proceed|Allow|Approve|Skip|Reject|Deny|Accept|Continue|Run)\b)/i;
   const CONFIRM_BTN_RE = /^(?:(?:提交|确认|确定|允许|批准|继续|总是允许|允许一次|全部允许)(?:\s|$|[↵⏎(（!！])|(?:Submit|Confirm|Proceed|Allow|Approve|Accept|Continue|Run)\b)/i;
@@ -615,8 +615,37 @@ export function createInputPetRuntime(cssText, spriteSvg) {
     host.style.transform = 'none';
   };
   const pictureFor = state => view.kind === 'sprite' ? '' : (images[state] || images.idle || '');
+  const revokeFailedUrl = (immediate = false) => {
+    const old = failedBlobUrl;
+    if (!old) return;
+    failedBlobUrl = '';
+    const release = () => { try { URL.revokeObjectURL(old); } catch {} };
+    if (immediate) release();
+    else setTimeout(release, 400);
+  };
+  const displayPictureFor = (state) => {
+    const raw = pictureFor(state);
+    if (!raw || state !== 'failed' || !raw.startsWith('data:image/') || typeof URL?.createObjectURL !== 'function' || typeof Blob !== 'function') {
+      revokeFailedUrl();
+      return raw;
+    }
+    try {
+      const sep = raw.indexOf(',');
+      if (sep < 0) return raw;
+      const mime = raw.slice(5, sep).split(';')[0] || 'image/webp';
+      const bin = atob(raw.slice(sep + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const nextUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      revokeFailedUrl();
+      failedBlobUrl = nextUrl;
+      return nextUrl;
+    } catch {
+      return raw;
+    }
+  };
   const markup = (state, dark) => {
-    const picture = pictureFor(state);
+    const picture = displayPictureFor(state);
     const body = picture ? `<div class="img"><img alt="" draggable="false" src="${esc(picture)}"></div>` : spriteSvg;
     const tipColors = dark
       ? '--tip-bg:rgba(36,41,58,.94);--tip-fg:#eef2ff;--tip-bd:rgba(164,186,255,.45)'
@@ -720,7 +749,7 @@ export function createInputPetRuntime(cssText, spriteSvg) {
       const stage = pet?.querySelector('.img');
       const picture = pictureFor(currentState);
       if (pet && rendered.split('|')[0] === sig && rendered.split('|')[2] === String(dark) && !!stage === !!picture) {
-        if (stage) switchPicture(stage, picture);
+        if (stage) switchPicture(stage, displayPictureFor(currentState));
         pet.className = pet.className.replace(/\bst-\w+/, 'st-' + currentState);
         const txt = labelFor(currentState);
         pet.setAttribute('aria-label', txt);
@@ -753,6 +782,7 @@ export function createInputPetRuntime(cssText, spriteSvg) {
       clearTimeout(tipFlashTimer);
       clearTimeout(pulseTimer);
       remove();
+      revokeFailedUrl(true);
       bubbleStyleEl?.remove();
       bubbleStyleEl = null;
     },
