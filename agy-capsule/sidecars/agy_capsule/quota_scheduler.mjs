@@ -3,8 +3,10 @@ export const QUOTA_JITTER_MS = 15_000;
 export const QUOTA_MIN_INTERVAL_MS = 30_000;
 export const QUOTA_FOCUS_COOLDOWN_MS = 30_000;
 export const QUOTA_DEBOUNCE_MS = 1_000;
-export const QUOTA_COMPLETION_DELAY_MIN_MS = 1_500;
-export const QUOTA_COMPLETION_DELAY_MAX_MS = 2_500;
+export const QUOTA_COMPLETION_DELAY_MIN_MS = 400;
+export const QUOTA_COMPLETION_DELAY_MAX_MS = 800;
+export const QUOTA_STEP_THROTTLE_MS = 12_000;
+export const QUOTA_POPOVER_STALE_MS = 10_000;
 export const QUOTA_RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
 export const QUOTA_ERROR_BACKOFF_STEPS_MS = Object.freeze([2 * 60_000, 5 * 60_000, 10 * 60_000]);
 
@@ -46,8 +48,10 @@ export function createQuotaScheduler(options = {}) {
   const jitterMs = Math.max(0, Math.min(baseIntervalMs - minIntervalMs, Number.isFinite(options.jitterMs) ? options.jitterMs : 15_000));
   const focusCooldownMs = Math.max(0, Number.isFinite(options.focusCooldownMs) ? options.focusCooldownMs : 30_000);
   const debounceMs = Math.max(0, Number.isFinite(options.debounceMs) ? options.debounceMs : 1_000);
-  const completionDelayMinMs = Math.max(0, Number.isFinite(options.completionDelayMinMs) ? options.completionDelayMinMs : 1_500);
-  const completionDelayMaxMs = Math.max(completionDelayMinMs, Number.isFinite(options.completionDelayMaxMs) ? options.completionDelayMaxMs : 2_500);
+  const completionDelayMinMs = Math.max(0, Number.isFinite(options.completionDelayMinMs) ? options.completionDelayMinMs : 400);
+  const completionDelayMaxMs = Math.max(completionDelayMinMs, Number.isFinite(options.completionDelayMaxMs) ? options.completionDelayMaxMs : 800);
+  const stepThrottleMs = Math.max(1_000, Number.isFinite(options.stepThrottleMs) ? options.stepThrottleMs : 12_000);
+  const popoverStaleMs = Math.max(1_000, Number.isFinite(options.popoverStaleMs) ? options.popoverStaleMs : 10_000);
   const rateLimitBackoffMs = Math.max(minIntervalMs, Number(options.rateLimitBackoffMs) || 15 * 60_000);
   const errorBackoffStepsMs = Array.isArray(options.errorBackoffStepsMs) && options.errorBackoffStepsMs.length > 0
     ? options.errorBackoffStepsMs
@@ -59,12 +63,14 @@ export function createQuotaScheduler(options = {}) {
   let inFlight = null;
   let pollTimer = null;
   let triggerTimer = null;
+  let triggerDueAt = 0;
   let lastSuccessAt = 0;
   let lastManualAt = 0;
   let nextDueAt = 0;
   let consecutiveErrors = 0;
   let pausedUntil = 0;
   let pausedReason = null;
+  let pendingCompletion = false;
 
   const sampleFallbackDelay = () => {
     const r = Math.min(1, Math.max(0, Number(random()) || 0));
@@ -89,6 +95,7 @@ export function createQuotaScheduler(options = {}) {
       clearTimer(triggerTimer);
       triggerTimer = null;
     }
+    triggerDueAt = 0;
   };
 
   const clearAllTimers = () => {
@@ -158,7 +165,8 @@ export function createQuotaScheduler(options = {}) {
 
       const ts = now();
       if (result && result.ok) {
-        lastSuccessAt = ts;
+        lastSuccessAt = Math.max(lastSuccessAt, ts);
+        pendingCompletion = false;
         consecutiveErrors = 0;
         pausedUntil = 0;
         pausedReason = null;
@@ -220,6 +228,11 @@ export function createQuotaScheduler(options = {}) {
       scheduleFallback(nextDueAt - ts);
       return;
     }
+    if (pendingCompletion) {
+      pendingCompletion = false;
+      void executeFetch('focus-completion');
+      return;
+    }
     if (lastSuccessAt === 0 || ts - lastSuccessAt >= focusCooldownMs) {
       void executeFetch('focus');
       return;
@@ -232,18 +245,65 @@ export function createQuotaScheduler(options = {}) {
     if (disposed) return;
     if (!force && (!active || isPaused())) return;
     clearTriggerTimer();
+    const waitMs = Math.max(0, Math.round(delayMs));
+    triggerDueAt = now() + waitMs;
     triggerTimer = setTimer(() => {
       triggerTimer = null;
+      triggerDueAt = 0;
       if (disposed) return;
       if (!force && (!active || isPaused())) return;
       void executeFetch(reason, { force });
-    }, Math.max(0, Math.round(delayMs)));
+    }, waitMs);
     if (typeof triggerTimer?.unref === 'function') triggerTimer.unref();
   };
 
   const notifyCompletion = () => {
-    if (disposed || !active || isPaused()) return;
+    if (disposed || isPaused()) return;
+    if (!active) {
+      pendingCompletion = true;
+      return;
+    }
+    pendingCompletion = false;
     scheduleDebounced(sampleCompletionDelay(), 'completion');
+  };
+
+  const notifyStepProgress = ({ minGapMs = stepThrottleMs, reason = 'step-progress' } = {}) => {
+    if (disposed || isPaused()) return;
+    if (!active) {
+      pendingCompletion = true;
+      return;
+    }
+    if (inFlight) return;
+    const gap = Math.max(1_000, Number(minGapMs) || stepThrottleMs);
+    const elapsed = lastSuccessAt > 0 ? now() - lastSuccessAt : gap;
+    const delayMs = elapsed >= gap ? completionDelayMinMs : Math.max(completionDelayMinMs, gap - elapsed);
+    const nextAt = now() + delayMs;
+    if (triggerTimer !== null && triggerDueAt > 0 && triggerDueAt <= nextAt) return;
+    scheduleDebounced(delayMs, reason);
+  };
+
+  const requestVisibleRefresh = ({ maxAgeMs = popoverStaleMs } = {}) => {
+    if (disposed || !active || isPaused() || inFlight) return;
+    const maxAge = Math.max(1_000, Number(maxAgeMs) || popoverStaleMs);
+    if (lastSuccessAt > 0 && now() - lastSuccessAt < maxAge) return;
+    pendingCompletion = false;
+    void executeFetch('popover');
+  };
+
+  const recordExternalSuccess = (at = now()) => {
+    if (disposed) return;
+    const ts = Number.isFinite(at) && at > 0 ? at : now();
+    if (ts <= lastSuccessAt) return;
+    lastSuccessAt = ts;
+    pendingCompletion = false;
+    consecutiveErrors = 0;
+    pausedUntil = 0;
+    pausedReason = null;
+    clearTriggerTimer();
+    const nextDelay = sampleFallbackDelay();
+    nextDueAt = now() + nextDelay;
+    if (active) scheduleFallback(nextDelay);
+    emitUpdate();
   };
 
   const requestManualRefresh = () => {
@@ -273,6 +333,7 @@ export function createQuotaScheduler(options = {}) {
     lastSuccessAt,
     nextDueAt,
     consecutiveErrors,
+    pendingCompletion,
     paused: isPaused(),
     pausedUntil: isPaused() ? pausedUntil : 0,
     pausedReason: isPaused() ? pausedReason : null,
@@ -282,6 +343,7 @@ export function createQuotaScheduler(options = {}) {
     if (disposed) return;
     disposed = true;
     active = false;
+    pendingCompletion = false;
     clearAllTimers();
   };
 
@@ -292,6 +354,9 @@ export function createQuotaScheduler(options = {}) {
   return {
     setActive,
     notifyCompletion,
+    notifyStepProgress,
+    requestVisibleRefresh,
+    recordExternalSuccess,
     requestManualRefresh,
     refreshNow: (opts = {}) => executeFetch(opts.reason || 'direct', { force: Boolean(opts.force) }),
     getState,

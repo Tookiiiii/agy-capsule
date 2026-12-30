@@ -195,7 +195,7 @@ function conversationDirectories(dataDir) {
 const conversationDirs = conversationDirectories(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR);
 const petSupported = process.platform === 'win32' && basename(dirname(conversationDirs[0])).toLowerCase() === 'antigravity';
 
-const NO_QUOTA = { quotaGroups: [], cloudPaygo: false, hideQuota: false, quotaPaused: false, quotaStaleAt: null };
+const NO_QUOTA = { quotaGroups: [], cloudPaygo: false, hideQuota: false, quotaPaused: false, quotaStaleAt: null, quotaUpdatedAt: 0 };
 let cachedQuota = null;
 let lastQuotaSuccessAt = 0;
 let quotaManaged = false;
@@ -212,18 +212,58 @@ let sidebarIdleTimer = null;
 const SIDEBAR_ACTIVE_TTL_MS = 3500;
 const convTurnState = new Map();
 
-async function loadQuotaOnce() {
+function applyQuotaSample(quotaGroups, { cloudPaygo = false, at = Date.now(), pushImmediate = false } = {}) {
+  const firstQuota = cachedQuota === null;
+  const prevSig = cachedQuota ? JSON.stringify(cachedQuota.quotaGroups) : '';
+  const nextSig = JSON.stringify(quotaGroups);
+  if (deckPageActive && resetFeedEnabled() && cachedQuota?.quotaGroups) {
+    const recovered = quotaGroups.some(group => {
+      const prev = cachedQuota.quotaGroups.find(g => g.displayName === group.displayName);
+      return group.buckets?.some(bucket => {
+        const old = prev?.buckets?.find(b => b.window === bucket.window);
+        return bucket.remainingFraction === 1 && old?.remainingFraction < 1 && Date.parse(old.resetTime) > Date.now() + 60000;
+      });
+    });
+    if (recovered) void resetFeed.refresh({ recovered });
+  }
+  const prefs = settingsStore.read();
+  cachedQuota = { quotaGroups, cloudPaygo, hideQuota: quotaGroups.length === 0 };
+  lastQuotaSuccessAt = Math.max(lastQuotaSuccessAt, at);
+  // Export / record only the existing successful observation; disk failures must not
+  // affect quota scheduling, cache state or upstream retry decisions.
+  if (prefs.exportQuotaJson === true) quotaExporter.publish(quotaGroups, lastQuotaSuccessAt);
+  if (prefs.showQuotaHistory === true) {
+    quotaHistory.record(quotaGroups, lastQuotaSuccessAt, {
+      accountId: cachedAccountId || 'default',
+      cloudPaygo,
+    });
+  }
+  if (firstQuota || prevSig !== nextSig || pushImmediate) void deckInjector?.tick?.();
+}
+
+function observeNativeQuota(sample) {
+  if (!sample || !Array.isArray(sample.groups) || !Number.isFinite(sample.at) || sample.at <= lastQuotaSuccessAt) return;
+  const cloudPaygo = sample.billingMode === 'paygo' || (sample.groups.length === 0 && cachedQuota?.cloudPaygo === true);
+  applyQuotaSample(sample.groups, { cloudPaygo, at: sample.at, pushImmediate: true });
+  quotaScheduler.recordExternalSuccess(sample.at);
+}
+
+async function loadQuotaOnce({ reason = 'fallback' } = {}) {
   const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddr || !csrf) return { ok: false, kind: 'transient' };
-  const request = method => loopbackFetch(`http://${lsAddr}/exa.language_server_pb.LanguageServerService/${method}`, {
+  const request = (method, body = '{}') => loopbackFetch(`http://${lsAddr}/exa.language_server_pb.LanguageServerService/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrf },
-    body: '{}',
+    body,
     signal: AbortSignal.timeout(3000),
   });
+  const useForceRefresh = ['manual', 'completion', 'focus-completion', 'popover', 'step-progress', 'native-signal'].includes(reason);
   try {
-    const res = await request('RetrieveUserQuotaSummary');
+    let res = await request('RetrieveUserQuotaSummary', useForceRefresh ? '{"forceRefresh":true}' : '{}');
+    if (!res.ok && res.status === 400 && useForceRefresh) {
+      res = await request('RetrieveUserQuotaSummary', '{}');
+    }
     if (!res.ok) {
       let body = null;
       try { body = await res.json(); } catch {}
@@ -262,29 +302,7 @@ async function loadQuotaOnce() {
         }
       } catch {} // Account hash isolation is best-effort and never blocks quota updates.
     }
-    const firstQuota = cachedQuota === null;
-    if (deckPageActive && resetFeedEnabled()) {
-      const recovered = quotaGroups.some(group => {
-        const prev = cachedQuota.quotaGroups.find(g => g.displayName === group.displayName);
-        return group.buckets?.some(bucket => {
-          const old = prev?.buckets?.find(b => b.window === bucket.window);
-          return bucket.remainingFraction === 1 && old?.remainingFraction < 1 && Date.parse(old.resetTime) > Date.now() + 60000;
-        });
-      });
-      if (recovered) void resetFeed.refresh({ recovered });
-    }
-    cachedQuota = { quotaGroups, cloudPaygo, hideQuota: quotaGroups.length === 0 };
-    lastQuotaSuccessAt = Date.now();
-    // Export / record only the existing successful observation; disk failures must not
-    // affect quota scheduling, cache state or upstream retry decisions.
-    if (prefs.exportQuotaJson === true) quotaExporter.publish(groups, lastQuotaSuccessAt);
-    if (prefs.showQuotaHistory === true) {
-      quotaHistory.record(quotaGroups, lastQuotaSuccessAt, {
-        accountId: cachedAccountId || 'default',
-        cloudPaygo,
-      });
-    }
-    if (firstQuota) void deckInjector?.tick?.();
+    applyQuotaSample(quotaGroups, { cloudPaygo, at: Date.now(), pushImmediate: useForceRefresh });
     return { ok: true, quota: cachedQuota };
   } catch (error) {
     return { ok: false, kind: classifyQuotaFailure({ error }), error };
@@ -323,14 +341,18 @@ function observeConversationCompletion(convId, snapshot) {
   if (!quotaManaged || !convId || !snapshot?.turnSpeed) return;
   const isActive = snapshot.turnSpeed.hasActiveStep === true;
   const completedAtMs = Number(snapshot.turnSpeed.completedAtMs || 0);
+  const totalOutputTokens = Number(snapshot.totalOutputTokens || 0);
+  const lastStepEpochMs = Number(snapshot.lastStepEpochMs || 0);
   const prev = convTurnState.get(convId);
   if (prev) {
     if ((prev.active && !isActive) || (!isActive && completedAtMs > prev.completedAtMs)) {
       quotaScheduler.notifyCompletion();
+    } else if (isActive && (completedAtMs > prev.completedAtMs || totalOutputTokens > prev.totalOutputTokens || lastStepEpochMs > prev.lastStepEpochMs)) {
+      quotaScheduler.notifyStepProgress();
     }
   }
   if (convTurnState.size > 64 && !convTurnState.has(convId)) convTurnState.clear();
-  convTurnState.set(convId, { active: isActive, completedAtMs });
+  convTurnState.set(convId, { active: isActive, completedAtMs, totalOutputTokens, lastStepEpochMs });
 }
 
 function buildQuotaPayload() {
@@ -345,6 +367,7 @@ function buildQuotaPayload() {
     hideQuota: paused ? false : base.hideQuota,
     quotaPaused: paused,
     quotaStaleAt: stale && lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
+    quotaUpdatedAt: lastQuotaSuccessAt,
   };
 }
 
@@ -461,6 +484,7 @@ async function readSelectedConversation(convId, allowLatest, subagentOnly = fals
   if (!dbPath) {
     const cloudSnapshot = cloudTelemetryStore.read(convId, prefs.showTurnMetrics);
     if (cloudSnapshot) {
+      if (!subagentOnly) observeConversationCompletion(convId, cloudSnapshot);
       return {
         health: null,
         uiVersion: PANEL_VERSION,
@@ -1022,6 +1046,10 @@ if (isMain && (process.env.ANTIGRAVITY_LS_ADDRESS || process.env.ANTIGRAVITY_SID
     onResetActivity: visible => {
       if (resetFeedEnabled()) void resetFeed.refresh({ visible });
     },
+    getQuotaUpdatedAt: () => lastQuotaSuccessAt,
+    onNativeQuota: sample => observeNativeQuota(sample),
+    onNativeQuotaSignal: () => quotaScheduler.notifyStepProgress({ minGapMs: 3_000, reason: 'native-signal' }),
+    onQuotaPopoverOpen: () => quotaScheduler.requestVisibleRefresh(),
     onManualQuotaRefresh: () => quotaScheduler.requestManualRefresh(),
     onEffortSettingsPatch: patch => settingsStore.update(patch),
     onInputPetSettingsPatch: patch => settingsStore.update(patch),

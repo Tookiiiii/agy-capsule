@@ -2862,7 +2862,78 @@ export function createQuotaSnapshot(now = Date.now) {
   };
 }
 
-export async function readComposerQuota(footer) {
+export function normalizeQuotaGroups(groups) {
+  if (!Array.isArray(groups)) return null;
+  const measured = groups.flatMap(g => {
+    const buckets = (g?.buckets || []).flatMap(b => {
+      if (!['5h', 'weekly'].includes(b?.window)) return [];
+      const fraction = b.remaining?.case === 'remainingFraction' ? b.remaining.value : b.remainingFraction;
+      if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) return [];
+      const seconds = Number(b.resetTime?.seconds);
+      const ms = typeof b.resetTime === 'string' ? Date.parse(b.resetTime) : seconds * 1000;
+      return [{ window: b.window, displayName: b.displayName, remainingFraction: fraction,
+        resetTime: ms > 0 && ms < 4e12 ? new Date(ms).toISOString() : undefined }];
+    });
+    return buckets.length ? [{ displayName: g.displayName, description: g.description, buckets }] : [];
+  });
+  return groups.length && !measured.length ? null : measured;
+}
+
+export function findNativeReduxStore(footer) {
+  const button = footer?.querySelector?.('button[data-testid="model-selector-trigger"]');
+  const key = button && Object.keys(button).find(k => k.startsWith('__reactFiber$'));
+  const isReduxStore = v => Boolean(v && typeof v === 'object' && typeof v.getState === 'function' && typeof v.subscribe === 'function' && typeof v.injectRtkqApi === 'function');
+  for (let f = key && button[key], steps = 0; f && steps < 400; f = f.return, steps++) {
+    const v = f.memoizedProps?.value;
+    if (isReduxStore(v?.store)) return v.store;
+    if (isReduxStore(v)) return v;
+    for (let h = f.memoizedState, hi = 0; h && hi < 24; h = h.next, hi++) {
+      const ms = h.memoizedState;
+      if (Array.isArray(ms) && Array.isArray(ms[1])) {
+        const found = ms[1].find(isReduxStore);
+        if (found) return found;
+      }
+    }
+  }
+  return null;
+}
+
+export function readNativeReduxQuota(store) {
+  if (!store || typeof store.getState !== 'function') return { quota: null, userStatusSig: '' };
+  let st;
+  try { st = store.getState(); } catch { return { quota: null, userStatusSig: '' }; }
+  let quota = null;
+  const queries = st?.modelQuotaApi?.queries;
+  if (queries && typeof queries === 'object') {
+    const entry = queries.all?.status === 'fulfilled'
+      ? queries.all
+      : Object.values(queries).find(q => q?.status === 'fulfilled' && Array.isArray(q?.data?.groups));
+    const at = Number(entry?.fulfilledTimeStamp || 0);
+    if (entry && !entry.data?.readFailed && Array.isArray(entry.data?.groups) && at > 0) {
+      const groups = normalizeQuotaGroups(entry.data.groups);
+      if (groups) {
+        const tierId = st?.userStatus?.userTier?.id;
+        const billingMode = tierId === 'agy-business-paygo-tier' ? 'paygo' : (tierId ? 'sub' : 'unknown');
+        quota = { groups, at, billingMode };
+      }
+    }
+  }
+  let userStatusSig = '';
+  const mcs = st?.userStatus?.cascadeModelConfigData?.clientModelConfigs;
+  if (Array.isArray(mcs) && mcs.length > 0) {
+    const parts = [];
+    for (const m of mcs) {
+      const frac = m?.quotaInfo?.remainingFraction;
+      if (!Number.isFinite(frac)) continue;
+      const sec = m?.quotaInfo?.resetTime?.seconds;
+      parts.push((m.label || '') + ':' + Math.round(frac * 10000) + '@' + (sec == null ? '' : String(sec)));
+    }
+    if (parts.length) userStatusSig = parts.join('|');
+  }
+  return { quota, userStatusSig };
+}
+
+export async function readComposerQuota(footer, { forceRefresh = false } = {}) {
   const button = footer.querySelector('button[data-testid="model-selector-trigger"]');
   const key = button && Object.keys(button).find(k => k.startsWith('__reactFiber$'));
   let client;
@@ -2878,23 +2949,11 @@ export async function readComposerQuota(footer) {
   let timer;
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('quota timeout')), 6000); });
   let reply;
-  try { reply = await Promise.race([client.retrieveUserQuotaSummary(), timeout]); }
+  try {
+    reply = await Promise.race([forceRefresh ? client.retrieveUserQuotaSummary(true) : client.retrieveUserQuotaSummary(), timeout]);
+  }
   finally { clearTimeout(timer); }
-  const groups = reply?.response?.groups ?? reply?.groups;
-  if (!Array.isArray(groups)) return null;
-  const measured = groups.flatMap(g => {
-    const buckets = (g.buckets || []).flatMap(b => {
-      if (!['5h', 'weekly'].includes(b.window)) return [];
-      const fraction = b.remaining?.case === 'remainingFraction' ? b.remaining.value : b.remainingFraction;
-      if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) return [];
-      const seconds = Number(b.resetTime?.seconds);
-      const ms = typeof b.resetTime === 'string' ? Date.parse(b.resetTime) : seconds * 1000;
-      return [{ window: b.window, displayName: b.displayName, remainingFraction: fraction,
-        resetTime: ms > 0 && ms < 4e12 ? new Date(ms).toISOString() : undefined }];
-    });
-    return buckets.length ? [{ displayName: g.displayName, description: g.description, buckets }] : [];
-  });
-  return groups.length && !measured.length ? null : measured;
+  return normalizeQuotaGroups(reply?.response?.groups ?? reply?.groups);
 }
 
 // Installed once in each renderer. Clocks/layout keep updating without a CDP
@@ -2919,20 +2978,58 @@ function installRuntime(owner, hash, vscodeSidebar) {
   let pendingUpdateActionRev = 0;
   let disposed = false;
   let manualQuotaRefreshSeq = 0;
+  let nativeQuotaSignalSeq = 0;
+  let nativeReduxStore = null;
+  let nativeReduxUnsub = null;
+  let nativeReduxQuota = null;
+  let lastUserStatusSig = null;
   let activeQuotaEntry = null;
   let hostWindowFocused = false;
   // In VS Code, clicking the editor or dragging the sidebar sash moves focus
   // out of the iframe without putting its window in the background.
   const isPageActive = () => !document.hidden && (vscodeSidebar ? hostWindowFocused :
     typeof document.hasFocus !== 'function' || document.hasFocus());
+  const pollNativeReduxQuota = (fromSubscribe = false) => {
+    if (disposed || !nativeReduxStore) return;
+    let snap;
+    try { snap = readNativeReduxQuota(nativeReduxStore); } catch { return; }
+    let changed = false;
+    if (snap.quota && snap.quota.at > (nativeReduxQuota?.at || 0)) {
+      nativeReduxQuota = snap.quota;
+      changed = true;
+      if (activeQuotaEntry) {
+        quotas.observe({ groups: snap.quota.groups, at: snap.quota.at, billingMode: snap.quota.billingMode });
+        composerQuotaScheduler.recordExternalSuccess(snap.quota.at);
+      }
+    }
+    if (snap.userStatusSig) {
+      if (lastUserStatusSig !== null && snap.userStatusSig !== lastUserStatusSig) {
+        nativeQuotaSignalSeq += 1;
+        if (activeQuotaEntry) composerQuotaScheduler.notifyStepProgress({ minGapMs: 3_000, reason: 'native-signal' });
+      }
+      lastUserStatusSig = snap.userStatusSig;
+    }
+    if (changed && fromSubscribe) sync(true);
+  };
+  const ensureNativeReduxObserver = (footer) => {
+    if (disposed || nativeReduxUnsub || !footer) return;
+    const store = findNativeReduxStore(footer);
+    if (!store) return;
+    nativeReduxStore = store;
+    pollNativeReduxQuota(false);
+    try {
+      nativeReduxUnsub = store.subscribe(() => pollNativeReduxQuota(true));
+    } catch { nativeReduxUnsub = null; }
+  };
   const composerQuotaScheduler = createQuotaScheduler({
     initialActive: false,
-    fetcher: async () => {
+    fetcher: async ({ reason } = {}) => {
       const entry = activeQuotaEntry;
       if (!entry || !entry.footer?.isConnected) return { ok: false, kind: 'transient' };
       const billingMode = readBillingMode?.(entry.footer) || 'unknown';
+      const forceRefresh = ['manual', 'completion', 'focus-completion', 'popover', 'step-progress', 'native-signal'].includes(reason);
       try {
-        const groups = await readComposerQuota(entry.footer);
+        const groups = await readComposerQuota(entry.footer, { forceRefresh });
         if (!groups) {
           quotas.observe({ stale: true, paused: false });
           return { ok: false, kind: 'transient' };
@@ -3107,6 +3204,7 @@ function installRuntime(owner, hash, vscodeSidebar) {
       }
     }
     if (render) {
+      if (!nativeReduxUnsub && primaryEntry?.footer) ensureNativeReduxObserver(primaryEntry.footer);
       const candidates = [...mainHosts.values()].filter(entry => entry.data?.useComposerQuota && !entry.data.subagent);
       const quotaEntry = candidates.find(entry => entry.primary && entry.footer.querySelector('button[data-testid="model-selector-trigger"]'))
         || candidates.find(entry => entry.footer.querySelector('button[data-testid="model-selector-trigger"]'))
@@ -3119,12 +3217,18 @@ function installRuntime(owner, hash, vscodeSidebar) {
         const key = quotaEntry.conversationId || quotaEntry.key;
         const isActiveTurn = quotaEntry.data.turnSpeed.hasActiveStep === true;
         const completedAtMs = Number(quotaEntry.data.turnSpeed.completedAtMs || 0);
+        const totalOutputTokens = Number(quotaEntry.data.totalOutputTokens || 0);
+        const lastStepEpochMs = Number(quotaEntry.data.lastStepEpochMs || 0);
         const prev = composerTurnState.get(key);
-        if (prev && ((prev.active && !isActiveTurn) || (!isActiveTurn && completedAtMs > prev.completedAtMs))) {
-          composerQuotaScheduler.notifyCompletion();
+        if (prev) {
+          if ((prev.active && !isActiveTurn) || (!isActiveTurn && completedAtMs > prev.completedAtMs)) {
+            composerQuotaScheduler.notifyCompletion();
+          } else if (isActiveTurn && (completedAtMs > prev.completedAtMs || totalOutputTokens > prev.totalOutputTokens || lastStepEpochMs > prev.lastStepEpochMs)) {
+            composerQuotaScheduler.notifyStepProgress();
+          }
         }
         if (composerTurnState.size > 32 && !composerTurnState.has(key)) composerTurnState.clear();
-        composerTurnState.set(key, { active: isActiveTurn, completedAtMs });
+        composerTurnState.set(key, { active: isActiveTurn, completedAtMs, totalOutputTokens, lastStepEpochMs });
       }
     }
     for (const entry of mainHosts.values()) {
@@ -3135,10 +3239,14 @@ function installRuntime(owner, hash, vscodeSidebar) {
         entry.footer.querySelector(':scope > [data-agy-capsule-main]')?._dispose?.();
       } else if (render) {
         const sample = data.useComposerQuota && quotas.read();
-        const paused = data.useComposerQuota ? Boolean(sample?.paused) : data.quotaPaused === true;
-        pageMount(toView({ ...(data.useComposerQuota ? { ...data, quotaGroups: sample?.groups ?? [],
-          quotaStaleAt: sample?.stale && sample.at > 0 ? sample.at : null, quotaPaused: paused,
-          hideQuota: !paused && !sample?.groups.length } : data), usageData: usageCapsuleState.data, usageQuotaHistoryEnabled: usageCapsuleState.quotaEnabled, usageQuotaData: usageCapsuleState.quotaData, updateState: updateCapsuleState.state }),
+        const useNativeOverlay = !data.useComposerQuota && nativeReduxQuota && nativeReduxQuota.at > (Number(data.quotaUpdatedAt) || 0);
+        const paused = data.useComposerQuota ? Boolean(sample?.paused) : (useNativeOverlay ? false : data.quotaPaused === true);
+        const quotaPatch = data.useComposerQuota
+          ? { quotaGroups: sample?.groups ?? [], quotaStaleAt: sample?.stale && sample.at > 0 ? sample.at : null, quotaPaused: paused, hideQuota: !paused && !sample?.groups.length }
+          : (useNativeOverlay
+              ? { quotaGroups: nativeReduxQuota.groups, quotaStaleAt: null, quotaPaused: false, hideQuota: nativeReduxQuota.groups.length === 0 }
+              : {});
+        pageMount(toView({ ...data, ...quotaPatch, usageData: usageCapsuleState.data, usageQuotaHistoryEnabled: usageCapsuleState.quotaEnabled, usageQuotaData: usageCapsuleState.quotaData, updateState: updateCapsuleState.state }),
           null, { footer: entry.footer, primary: entry.primary, vscodeSidebar });
         window.__agyCapsuleCleanup = cleanupAllMain;
       }
@@ -3211,6 +3319,8 @@ function installRuntime(owner, hash, vscodeSidebar) {
         syncPageActivity();
       }
       const { primaryEntry, panes, ids, sideIds, hasKnownChildAnchor } = sync();
+      if (!nativeReduxUnsub && primaryEntry?.footer) ensureNativeReduxObserver(primaryEntry.footer);
+      else if (nativeReduxStore) pollNativeReduxQuota(false);
       const hiddenMain = primaryEntry ? null : readHiddenMain();
       const paneStates = panes.map(entry => ({
         key: entry.key,
@@ -3227,11 +3337,15 @@ function installRuntime(owner, hash, vscodeSidebar) {
       try { effortSync = effortEffects().readPendingPatch(); } catch {}
       let bubbleColorSync = null;
       try { bubbleColorSync = bubbleColors.readPendingPatches(); } catch {}
+      const knownQuotaAt = Number(opts?.knownQuotaAt) || 0;
+      const fresherNativeQuota = nativeReduxQuota && nativeReduxQuota.at > knownQuotaAt ? nativeReduxQuota : null;
       return { owner, hash, path: location.pathname, hasFooter: !!primaryEntry,
         pageActive: isPageActive(),
         quotaVisible: panes.some(p => p.footer?.querySelector(':scope > [data-agy-capsule-main]')?.shadowRoot
           ?.querySelector('[data-el="grpQuota"] .dk-pill[aria-expanded="true"]')),
         manualQuotaRefreshSeq,
+        nativeQuotaSignalSeq,
+        ...(fresherNativeQuota && { nativeQuota: fresherNativeQuota }),
         modelConversationId: primaryMeta.modelConversationId,
         modelFamilies: primaryMeta.modelFamilies,
         effortSync,
@@ -3381,6 +3495,9 @@ function installRuntime(owner, hash, vscodeSidebar) {
       document.removeEventListener?.('visibilitychange', onPageActivityChange);
       window.removeEventListener?.('blur', onPageActivityChange);
       window.removeEventListener?.('focus', onPageActivityChange);
+      try { nativeReduxUnsub?.(); } catch {}
+      nativeReduxUnsub = null;
+      nativeReduxStore = null;
       composerQuotaScheduler.dispose();
       if (window.__agyCapsuleQuotaManualRefresh === triggerManualQuotaRefresh) {
         delete window.__agyCapsuleQuotaManualRefresh;
@@ -3408,7 +3525,7 @@ function installRuntime(owner, hash, vscodeSidebar) {
 }
 
 export function buildRuntimeBundle(owner = INSTANCE_TS, readBilling, vscodeSidebar = false) {
-  const functions = [toView, resetHeader, createUsagePresentation, createQuotaHistoryPresentation, usageChartOptions, usageChartPicker, findMainFooters, findFooterLeft, composerConversationId, conversationIdOf, conversationIdFromPath, readConversationState, readCompactionEstimate, conversationFolder, findSubagentAnchors, resolveModelPanelLeft, resolveInheritedLabel, readPickerState, readAgentState, renderAgentEntry, createMotionThemes, motionThemes, createUpstreamEffort, effortEffects, mountEffortBar, mountOrchestratorSwitch, createBubbleColorRuntime, createTimelineRuntime, createLaunchPanelRuntime, createBgWallpaperRuntime, createInputPetRuntime, syncModelPicker, readCloudTrajectory, classifyQuotaFailure, createQuotaScheduler, createQuotaSnapshot, readComposerQuota, pageMount, installRuntime].map(fn => fn.toString()).join('\n');
+  const functions = [toView, resetHeader, createUsagePresentation, createQuotaHistoryPresentation, usageChartOptions, usageChartPicker, findMainFooters, findFooterLeft, composerConversationId, conversationIdOf, conversationIdFromPath, readConversationState, readCompactionEstimate, conversationFolder, findSubagentAnchors, resolveModelPanelLeft, resolveInheritedLabel, readPickerState, readAgentState, renderAgentEntry, createMotionThemes, motionThemes, createUpstreamEffort, effortEffects, mountEffortBar, mountOrchestratorSwitch, createBubbleColorRuntime, createTimelineRuntime, createLaunchPanelRuntime, createBgWallpaperRuntime, createInputPetRuntime, syncModelPicker, readCloudTrajectory, classifyQuotaFailure, createQuotaScheduler, createQuotaSnapshot, normalizeQuotaGroups, findNativeReduxStore, readNativeReduxQuota, readComposerQuota, pageMount, installRuntime].map(fn => fn.toString()).join('\n');
   const effortBar = `const QUOTA_HISTORY_CSS=${JSON.stringify(QUOTA_HISTORY_CSS)};const EFFORT_BAR_CSS=${JSON.stringify(EFFORT_BAR_CSS)};const AGENT_ENTRY_CSS=${JSON.stringify(AGENT_ENTRY_CSS)};const BUBBLE_COLOR_CSS=${JSON.stringify(BUBBLE_COLOR_CSS)};const BUBBLE_COLOR_PRESETS=${JSON.stringify(BUBBLE_COLOR_PRESETS)};const TIMELINE_CSS=${JSON.stringify(TIMELINE_CSS)};const LAUNCH_PANEL_CSS=${JSON.stringify(LAUNCH_PANEL_CSS)};const BG_WALLPAPER_CSS=${JSON.stringify(BG_WALLPAPER_CSS)};const INPUT_PET_CSS=${JSON.stringify(INPUT_PET_CSS)};const PET_SPRITE_SVG=${JSON.stringify(PET_SPRITE_SVG)};`;
   const source = getPresentationScript() + '\n' + effortBar + '\nconst readBillingMode=' + (readBilling?.toString() || 'null') + ';\n' + functions;
   const hash = createHash('sha256').update(source).update(String(vscodeSidebar)).digest('hex').slice(0, 16);
@@ -3525,6 +3642,7 @@ export function startDeckInjector(inspect, options = {}) {
   let lastErr = '';
   let stopped = false;
   let busy = false;
+  let pendingTick = false;
   // 'unknown' until the first lookup; the sidebar explains 'missing' / 'unreachable'.
   let cdpState = 'unknown';
   let availableModels = new Map();
@@ -3684,8 +3802,10 @@ export function startDeckInjector(inspect, options = {}) {
     (options.onSuperseded || (() => process.exit(0)))();
   };
   const tick = async () => {
-    if (busy || stopped) return;
+    if (stopped) return;
+    if (busy) { pendingTick = true; return; }
     busy = true;
+    pendingTick = false;
     const nextModels = new Map();
     const nextEstimates = new Map();
     let nextConversation = '';
@@ -3699,10 +3819,12 @@ export function startDeckInjector(inspect, options = {}) {
           const entry = sockets.get(target.id) || await connect(target);
           const context = entry.context;
           const run = expression => evaluate(entry, context, expression);
+          const knownQuotaAt = Number(options.getQuotaUpdatedAt?.()) || 0;
           const readOpts = JSON.stringify({
             sideChat: options.sideChatEnabled?.() === true,
             ...(options.gitBranchEnabled?.() && { gitBranch: true }),
             ...(options.onQuota && { includeQuota: true }),
+            ...(knownQuotaAt > 0 && { knownQuotaAt }),
             ...(options.vscodeSidebar && { hostWindowFocused: options.isHostWindowFocused?.() === true }),
           });
           let state = await run(`globalThis.__agyCapsuleDeck?.readState(${owner},${readOpts})??null`);
@@ -3723,9 +3845,25 @@ export function startDeckInjector(inspect, options = {}) {
           if (state.pageActive === true) anyPageActive = true;
           if (state.pageActive && state.hasFooter) options.onResetActivity?.(state.quotaVisible);
           const refreshSeq = Number(state.manualQuotaRefreshSeq) || 0;
-          if (refreshSeq > (entry.lastManualQuotaRefreshSeq || 0)) {
+          const manualTriggered = refreshSeq > (entry.lastManualQuotaRefreshSeq || 0);
+          if (manualTriggered) {
             entry.lastManualQuotaRefreshSeq = refreshSeq;
             try { options.onManualQuotaRefresh?.(); } catch {}
+          }
+          const quotaVisibleNow = state.pageActive === true && state.hasFooter === true && state.quotaVisible === true;
+          if (!manualTriggered && quotaVisibleNow && !entry.lastQuotaVisible) {
+            try { options.onQuotaPopoverOpen?.(); } catch {}
+          }
+          entry.lastQuotaVisible = quotaVisibleNow;
+          if (state.nativeQuota && Array.isArray(state.nativeQuota.groups) && Number.isFinite(state.nativeQuota.at)) {
+            try { options.onNativeQuota?.(state.nativeQuota); } catch {}
+          }
+          const nativeSignalSeq = Number(state.nativeQuotaSignalSeq) || 0;
+          if (nativeSignalSeq > (entry.lastNativeQuotaSignalSeq || 0)) {
+            entry.lastNativeQuotaSignalSeq = nativeSignalSeq;
+            if (!manualTriggered) {
+              try { options.onNativeQuotaSignal?.(); } catch {}
+            }
           }
           // The desktop pet opens chats in the page whose current path it last saw.
           entry.lastPath = state.path;
@@ -3959,6 +4097,10 @@ export function startDeckInjector(inspect, options = {}) {
         availableEstimates = nextEstimates;
       }
       busy = false;
+      if (pendingTick && !stopped) {
+        pendingTick = false;
+        queueMicrotask(() => { void tick(); });
+      }
     }
   };
   const timer = setInterval(tick, INTERVAL_MS);
