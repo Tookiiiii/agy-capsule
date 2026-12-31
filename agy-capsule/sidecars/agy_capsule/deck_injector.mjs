@@ -2912,7 +2912,7 @@ export function readNativeReduxQuota(store) {
   const groups = normalizeQuotaGroups(entry.data.groups);
   if (!groups) return null;
   const tierId = st?.userStatus?.userTier?.id;
-  const billingMode = tierId === 'agy-business-paygo-tier' ? 'paygo' : (tierId ? 'sub' : 'unknown');
+  const billingMode = tierId === 'agy-business-paygo-tier' ? 'paygo' : (tierId ? 'other' : 'unknown');
   return { groups, at, billingMode };
 }
 
@@ -2936,7 +2936,7 @@ export async function readComposerQuota(footer, { forceRefresh = false } = {}) {
     const invoke = () => forceRefresh ? client.retrieveUserQuotaSummary(true) : client.retrieveUserQuotaSummary();
     try { reply = await Promise.race([invoke(), timeout]); }
     catch (err) {
-      if (forceRefresh && err instanceof TypeError) {
+      if (forceRefresh && err?.message !== 'quota timeout' && classifyQuotaFailure({ error: err }) !== 'rate_limited') {
         reply = await Promise.race([client.retrieveUserQuotaSummary(), timeout]);
       } else throw err;
     }
@@ -3193,18 +3193,16 @@ function installRuntime(owner, hash, vscodeSidebar) {
         const key = quotaEntry.conversationId || quotaEntry.key;
         const isActiveTurn = quotaEntry.data.turnSpeed.hasActiveStep === true;
         const completedAtMs = Number(quotaEntry.data.turnSpeed.completedAtMs || 0);
-        const totalOutputTokens = Number(quotaEntry.data.totalOutputTokens || 0);
-        const lastStepEpochMs = Number(quotaEntry.data.lastStepEpochMs || 0);
         const prev = composerTurnState.get(key);
         if (prev) {
           if ((prev.active && !isActiveTurn) || (!isActiveTurn && completedAtMs > prev.completedAtMs)) {
             composerQuotaScheduler.notifyCompletion();
-          } else if (isActiveTurn && (completedAtMs > prev.completedAtMs || totalOutputTokens > prev.totalOutputTokens || lastStepEpochMs > prev.lastStepEpochMs)) {
+          } else if (isActiveTurn && completedAtMs > prev.completedAtMs) {
             composerQuotaScheduler.notifyStepProgress();
           }
         }
         if (composerTurnState.size > 32 && !composerTurnState.has(key)) composerTurnState.clear();
-        composerTurnState.set(key, { active: isActiveTurn, completedAtMs, totalOutputTokens, lastStepEpochMs });
+        composerTurnState.set(key, { active: isActiveTurn, completedAtMs });
       }
     }
     for (const entry of mainHosts.values()) {

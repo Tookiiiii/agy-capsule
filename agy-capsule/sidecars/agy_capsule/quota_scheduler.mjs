@@ -3,9 +3,9 @@ export const QUOTA_JITTER_MS = 15_000;
 export const QUOTA_MIN_INTERVAL_MS = 30_000;
 export const QUOTA_FOCUS_COOLDOWN_MS = 30_000;
 export const QUOTA_DEBOUNCE_MS = 1_000;
-export const QUOTA_COMPLETION_DELAY_MIN_MS = 400;
-export const QUOTA_COMPLETION_DELAY_MAX_MS = 800;
-export const QUOTA_AUTO_FORCE_REFRESH_MIN_GAP_MS = 15_000;
+export const QUOTA_COMPLETION_DELAY_MIN_MS = 1_500;
+export const QUOTA_COMPLETION_DELAY_MAX_MS = 2_500;
+export const QUOTA_AUTO_FORCE_REFRESH_MIN_GAP_MS = 30_000;
 export const QUOTA_STEP_THROTTLE_MS = 30_000;
 export const QUOTA_RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
 export const QUOTA_ERROR_BACKOFF_STEPS_MS = Object.freeze([2 * 60_000, 5 * 60_000, 10 * 60_000]);
@@ -48,9 +48,9 @@ export function createQuotaScheduler(options = {}) {
   const jitterMs = Math.max(0, Math.min(baseIntervalMs - minIntervalMs, Number.isFinite(options.jitterMs) ? options.jitterMs : 15_000));
   const focusCooldownMs = Math.max(0, Number.isFinite(options.focusCooldownMs) ? options.focusCooldownMs : 30_000);
   const debounceMs = Math.max(0, Number.isFinite(options.debounceMs) ? options.debounceMs : 1_000);
-  const completionDelayMinMs = Math.max(0, Number.isFinite(options.completionDelayMinMs) ? options.completionDelayMinMs : 400);
-  const completionDelayMaxMs = Math.max(completionDelayMinMs, Number.isFinite(options.completionDelayMaxMs) ? options.completionDelayMaxMs : 800);
-  const autoForceRefreshMinGapMs = Math.max(0, Number.isFinite(options.autoForceRefreshMinGapMs) ? options.autoForceRefreshMinGapMs : 15_000);
+  const completionDelayMinMs = Math.max(0, Number.isFinite(options.completionDelayMinMs) ? options.completionDelayMinMs : 1_500);
+  const completionDelayMaxMs = Math.max(completionDelayMinMs, Number.isFinite(options.completionDelayMaxMs) ? options.completionDelayMaxMs : 2_500);
+  const autoForceRefreshMinGapMs = Math.max(0, Number.isFinite(options.autoForceRefreshMinGapMs) ? options.autoForceRefreshMinGapMs : 30_000);
   const stepThrottleMs = Math.max(minIntervalMs, Number.isFinite(options.stepThrottleMs) ? options.stepThrottleMs : 30_000);
   const rateLimitBackoffMs = Math.max(minIntervalMs, Number(options.rateLimitBackoffMs) || 15 * 60_000);
   const errorBackoffStepsMs = Array.isArray(options.errorBackoffStepsMs) && options.errorBackoffStepsMs.length > 0
@@ -293,12 +293,7 @@ export function createQuotaScheduler(options = {}) {
   };
 
   const notifyStepProgress = ({ minGapMs = stepThrottleMs, reason = 'step-progress' } = {}) => {
-    if (disposed || isPaused()) return;
-    if (!active) {
-      pendingCompletion = true;
-      return;
-    }
-    if (inFlight) return;
+    if (disposed || !active || isPaused() || inFlight) return;
     const gap = Math.max(minIntervalMs, Number(minGapMs) || stepThrottleMs);
     const baseline = Math.max(lastSuccessAt, lastForceRefreshAt);
     const elapsed = baseline > 0 ? now() - baseline : gap;

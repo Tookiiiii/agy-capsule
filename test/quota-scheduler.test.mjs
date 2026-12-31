@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   classifyQuotaFailure,
   createQuotaScheduler,
@@ -16,6 +19,7 @@ import {
   buildRuntimeBundle,
   createQuotaSnapshot,
   normalizeQuotaGroups,
+  readComposerQuota,
   readNativeReduxQuota,
 } from '../agy-capsule/sidecars/agy_capsule/deck_injector.mjs';
 import { createPresentation } from '../agy-capsule/sidecars/agy_capsule/ui.mjs';
@@ -133,12 +137,12 @@ test('blur/hidden stops all timers immediately with 0 background fetches; focus 
   scheduler.dispose();
 });
 
-test('completion hook uses forceRefresh with 15s burst coalescing and preserves background completions for refocus', async () => {
+test('completion hook waits 1.5s-2.5s, uses forceRefresh with 30s burst coalescing, and preserves background completions for refocus', async () => {
   const clock = createFakeClock();
   const calls = [];
   const scheduler = createQuotaScheduler({
     now: clock.now,
-    random: () => 0.5, // completion delay = 600ms, fallback = 60_000ms
+    random: () => 0.5, // completion delay = 2000ms, fallback = 60_000ms
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
     fetcher: async ({ reason, forceRefresh }) => { calls.push({ reason, forceRefresh }); return { ok: true }; },
@@ -151,41 +155,44 @@ test('completion hook uses forceRefresh with 15s burst coalescing and preserves 
   await clock.advance(25_000);
   scheduler.notifyCompletion();
   const midDelay = Math.round((QUOTA_COMPLETION_DELAY_MIN_MS + QUOTA_COMPLETION_DELAY_MAX_MS) / 2);
+  assert.equal(midDelay, 2_000);
   await clock.advance(midDelay - 1);
   assert.equal(calls.length, 1);
   await clock.advance(1);
-  assert.deepEqual(calls[1], { reason: 'completion', forceRefresh: true }, 'turn completion breaks LS 300s cache promptly');
+  assert.deepEqual(calls[1], { reason: 'completion', forceRefresh: true }, 'turn completion breaks LS 300s cache after accounting settle window');
   assert.deepEqual(clock.pendingDelays(), [60_000]);
 
-  // Burst turn completions within 15s coalesce to a single trailing forceRefresh.
-  await clock.advance(3_000);
+  // Burst turn completions within 30s coalesce to a single trailing forceRefresh.
+  await clock.advance(5_000);
   scheduler.notifyCompletion();
-  await clock.advance(3_000);
+  await clock.advance(5_000);
   scheduler.notifyCompletion();
-  assert.equal(calls.length, 2, 'burst completions within 15s do not spam forceRefresh');
-  await clock.advance(QUOTA_AUTO_FORCE_REFRESH_MIN_GAP_MS - 6_000);
-  assert.equal(calls.length, 3, 'trailing coalesced completion fires once at 15s boundary');
+  assert.equal(calls.length, 2, 'burst completions within 30s do not spam forceRefresh');
+  await clock.advance(QUOTA_AUTO_FORCE_REFRESH_MIN_GAP_MS - 10_000);
+  assert.equal(calls.length, 3, 'trailing coalesced completion fires once at 30s boundary');
   assert.deepEqual(calls[2], { reason: 'completion', forceRefresh: true });
 
   // While inactive, completion hook schedules 0 background timers/fetches,
-  // but records pendingCompletion so refocusing within the 30s cooldown refreshes automatically.
+  // but records pendingCompletion so refocusing refreshes automatically.
   scheduler.setActive(false);
   scheduler.notifyCompletion();
   assert.equal(clock.activeCount(), 0);
   assert.equal(scheduler.getState().pendingCompletion, true);
-  await clock.advance(15_000);
+  await clock.advance(20_000);
   assert.equal(calls.length, 3, 'strictly 0 background requests while inactive');
 
-  // Refocus after 15s (< 30s focus cooldown, >= 15s forceRefresh gap): fires immediately!
+  // Refocus after 20s (< 30s auto forceRefresh gap): coalesces to the remaining 10s boundary.
   scheduler.setActive(true);
   await clock.flush();
+  assert.equal(calls.length, 3);
+  await clock.advance(10_000);
   assert.deepEqual(calls[3], { reason: 'focus-completion', forceRefresh: true });
   assert.equal(scheduler.getState().pendingCompletion, false);
 
   scheduler.dispose();
 });
 
-test('step progress obeys strict >=30s throttle with forceRefresh, and external native Redux updates avoid duplicate RPCs', async () => {
+test('step progress obeys strict >=30s throttle, ignores inactive state, and external native Redux updates avoid duplicate RPCs', async () => {
   const clock = createFakeClock();
   const calls = [];
   const scheduler = createQuotaScheduler({
@@ -208,6 +215,14 @@ test('step progress obeys strict >=30s throttle with forceRefresh, and external 
   await clock.advance(1);
   assert.deepEqual(calls[1], { reason: 'step-progress', forceRefresh: true });
 
+  // While inactive, mid-turn step progress must NOT mark pendingCompletion.
+  scheduler.setActive(false);
+  scheduler.notifyStepProgress();
+  assert.equal(scheduler.getState().pendingCompletion, false);
+  scheduler.setActive(true);
+  await clock.flush();
+  assert.equal(calls.length, 2, 'glancing back mid-tool-run does not trigger focus-completion');
+
   // External native Redux success resets fallback timer and force-refresh baseline so no duplicate RPC fires.
   await clock.advance(20_000);
   scheduler.recordExternalSuccess(clock.now());
@@ -220,7 +235,7 @@ test('step progress obeys strict >=30s throttle with forceRefresh, and external 
   scheduler.dispose();
 });
 
-test('readNativeReduxQuota parses Antigravity Redux modelQuotaApi cleanly without mutating store', () => {
+test('readNativeReduxQuota parses Antigravity Redux modelQuotaApi cleanly with standard billingMode enum', () => {
   const mockStore = {
     getState: () => ({
       modelQuotaApi: {
@@ -248,7 +263,7 @@ test('readNativeReduxQuota parses Antigravity Redux modelQuotaApi cleanly withou
   const quota = readNativeReduxQuota(mockStore);
   assert.ok(quota);
   assert.equal(quota.at, 1798643970000);
-  assert.equal(quota.billingMode, 'sub');
+  assert.equal(quota.billingMode, 'other');
   assert.equal(quota.groups.length, 1);
   assert.equal(quota.groups[0].buckets.length, 2);
   assert.equal(quota.groups[0].buckets[1].remainingFraction, 0.86);
@@ -257,6 +272,115 @@ test('readNativeReduxQuota parses Antigravity Redux modelQuotaApi cleanly withou
   // Safe null fallback on missing/malformed stores
   assert.equal(readNativeReduxQuota(null), null);
   assert.equal(normalizeQuotaGroups(null), null);
+});
+
+test('readComposerQuota passes forceRefresh=true and falls back cleanly on non-rate-limit host argument errors', async () => {
+  const makeFooter = retrieveUserQuotaSummary => {
+    const trigger = {
+      __reactFiber$test: {
+        memoizedProps: { value: { core: { cloudCodeService: { retrieveUserQuotaSummary } } } },
+        return: null,
+      },
+    };
+    return { querySelector: sel => (sel === 'button[data-testid="model-selector-trigger"]' ? trigger : null) };
+  };
+  const sampleReply = {
+    response: {
+      groups: [{
+        displayName: 'Gemini Models',
+        buckets: [{ window: '5h', displayName: '5h', remaining: { case: 'remainingFraction', value: 0.72 } }],
+      }],
+    },
+  };
+
+  const seenArgs = [];
+  const okFooter = makeFooter(async (...args) => { seenArgs.push(args); return sampleReply; });
+  assert.equal((await readComposerQuota(okFooter, { forceRefresh: false }))[0].buckets[0].remainingFraction, 0.72);
+  assert.equal((await readComposerQuota(okFooter, { forceRefresh: true }))[0].buckets[0].remainingFraction, 0.72);
+  assert.deepEqual(seenArgs, [[], [true]]);
+
+  const fallbackArgs = [];
+  const legacyFooter = makeFooter(async (...args) => {
+    fallbackArgs.push(args);
+    if (args.length > 0) throw new Error('invalid_argument: unexpected field');
+    return sampleReply;
+  });
+  assert.equal((await readComposerQuota(legacyFooter, { forceRefresh: true }))[0].buckets[0].remainingFraction, 0.72);
+  assert.deepEqual(fallbackArgs, [[true], []]);
+
+  let rateCalls = 0;
+  const limitedFooter = makeFooter(async () => {
+    rateCalls++;
+    throw Object.assign(new Error('HTTP 429 too many requests'), { status: 429 });
+  });
+  await assert.rejects(() => readComposerQuota(limitedFooter, { forceRefresh: true }), /429/);
+  assert.equal(rateCalls, 1);
+});
+
+test('server loadQuotaOnce stratifies forceRefresh with HTTP 400 fallback + body cancel, and observeNativeQuota respects accountLookupDone', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-quota-force-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = {
+    HOME: home,
+    USERPROFILE: home,
+    ANTIGRAVITY_EXECUTABLE_DATA_DIR: home,
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:55931',
+    ANTIGRAVITY_CSRF_TOKEN: 'fixture-csrf',
+  };
+  const old = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+
+  const sentBodies = [];
+  let cancelCount = 0;
+  let rejectForceWith400 = false;
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (url.endsWith('/RetrieveUserQuotaSummary')) {
+      sentBodies.push(opts.body);
+      if (rejectForceWith400 && opts.body.includes('forceRefresh')) {
+        return { ok: false, status: 400, body: { cancel: async () => { cancelCount++; } } };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          groups: [{ displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.64 }] }],
+        }),
+      };
+    }
+    throw new Error('unexpected url: ' + url);
+  });
+
+  const { loadQuotaOnce, observeNativeQuota, inspectConversation } = await import('../agy-capsule/sidecars/agy_capsule/server.mjs?quota-force-test');
+
+  assert.equal((await loadQuotaOnce({ reason: 'fallback' })).ok, true);
+  assert.equal(sentBodies.at(-1), '{}');
+
+  assert.equal((await loadQuotaOnce({ reason: 'manual' })).ok, true);
+  assert.equal(sentBodies.at(-1), '{"forceRefresh":true}');
+
+  rejectForceWith400 = true;
+  assert.equal((await loadQuotaOnce({ reason: 'completion' })).ok, true);
+  assert.equal(cancelCount, 1);
+  assert.deepEqual(sentBodies.slice(-2), ['{"forceRefresh":true}', '{}']);
+
+  const newerAt = Date.now() + 2_000;
+  observeNativeQuota({
+    at: newerAt,
+    billingMode: 'other',
+    groups: [{ displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.55 }] }],
+  });
+  const snap = await inspectConversation();
+  assert.equal(snap.quotaGroups[0].buckets[0].remainingFraction, 0.55);
+  assert.equal(snap.quotaUpdatedAt, newerAt);
+  assert.equal(existsSync(join(home, '.gemini', 'config', 'agy-capsule', 'quota-history.json')), false);
+
+  observeNativeQuota({
+    at: newerAt - 10_000,
+    billingMode: 'other',
+    groups: [{ displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.99 }] }],
+  });
+  const afterStale = await inspectConversation();
+  assert.equal(afterStale.quotaGroups[0].buckets[0].remainingFraction, 0.55);
 });
 
 test('a completion arriving during an in-flight passive fetch is preserved and runs a follow-up forceRefresh', async () => {

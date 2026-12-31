@@ -232,7 +232,7 @@ function applyQuotaSample(quotaGroups, { cloudPaygo = false, at = Date.now(), pu
   // Export / record only the existing successful observation; disk failures must not
   // affect quota scheduling, cache state or upstream retry decisions.
   if (prefs.exportQuotaJson === true) quotaExporter.publish(quotaGroups, lastQuotaSuccessAt);
-  if (prefs.showQuotaHistory === true) {
+  if (prefs.showQuotaHistory === true && accountLookupDone) {
     quotaHistory.record(quotaGroups, lastQuotaSuccessAt, {
       accountId: cachedAccountId || 'default',
       cloudPaygo,
@@ -241,7 +241,7 @@ function applyQuotaSample(quotaGroups, { cloudPaygo = false, at = Date.now(), pu
   if (firstQuota || prevSig !== nextSig || pushImmediate) void deckInjector?.tick?.();
 }
 
-function observeNativeQuota(sample) {
+export function observeNativeQuota(sample) {
   if (!sample || !Array.isArray(sample.groups) || !Number.isFinite(sample.at)) return;
   const at = Math.min(sample.at, Date.now() + 5_000);
   if (at <= lastQuotaSuccessAt) return;
@@ -250,7 +250,7 @@ function observeNativeQuota(sample) {
   quotaScheduler.recordExternalSuccess(at);
 }
 
-async function loadQuotaOnce({ reason = 'fallback', forceRefresh = false } = {}) {
+export async function loadQuotaOnce({ reason = 'fallback', forceRefresh = false } = {}) {
   const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddr || !csrf) return { ok: false, kind: 'transient' };
@@ -344,18 +344,16 @@ function observeConversationCompletion(convId, snapshot) {
   if (!quotaManaged || !convId || !snapshot?.turnSpeed) return;
   const isActive = snapshot.turnSpeed.hasActiveStep === true;
   const completedAtMs = Number(snapshot.turnSpeed.completedAtMs || 0);
-  const totalOutputTokens = Number(snapshot.totalOutputTokens || 0);
-  const lastStepEpochMs = Number(snapshot.lastStepEpochMs || 0);
   const prev = convTurnState.get(convId);
   if (prev) {
     if ((prev.active && !isActive) || (!isActive && completedAtMs > prev.completedAtMs)) {
       quotaScheduler.notifyCompletion();
-    } else if (isActive && (completedAtMs > prev.completedAtMs || totalOutputTokens > prev.totalOutputTokens || lastStepEpochMs > prev.lastStepEpochMs)) {
+    } else if (isActive && completedAtMs > prev.completedAtMs) {
       quotaScheduler.notifyStepProgress();
     }
   }
   if (convTurnState.size > 64 && !convTurnState.has(convId)) convTurnState.clear();
-  convTurnState.set(convId, { active: isActive, completedAtMs, totalOutputTokens, lastStepEpochMs });
+  convTurnState.set(convId, { active: isActive, completedAtMs });
 }
 
 function buildQuotaPayload() {
