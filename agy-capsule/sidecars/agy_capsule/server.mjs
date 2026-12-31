@@ -248,7 +248,7 @@ function observeNativeQuota(sample) {
   quotaScheduler.recordExternalSuccess(sample.at);
 }
 
-async function loadQuotaOnce({ reason = 'fallback' } = {}) {
+async function loadQuotaOnce({ reason = 'fallback', forceRefresh = false } = {}) {
   const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddr || !csrf) return { ok: false, kind: 'transient' };
@@ -258,7 +258,7 @@ async function loadQuotaOnce({ reason = 'fallback' } = {}) {
     body,
     signal: AbortSignal.timeout(3000),
   });
-  const useForceRefresh = ['manual', 'completion', 'focus-completion', 'popover', 'step-progress', 'native-signal'].includes(reason);
+  const useForceRefresh = forceRefresh === true || ['manual', 'completion', 'focus-completion', 'step-progress'].includes(reason);
   try {
     let res = await request('RetrieveUserQuotaSummary', useForceRefresh ? '{"forceRefresh":true}' : '{}');
     if (!res.ok && res.status === 400 && useForceRefresh) {
@@ -1048,8 +1048,6 @@ if (isMain && (process.env.ANTIGRAVITY_LS_ADDRESS || process.env.ANTIGRAVITY_SID
     },
     getQuotaUpdatedAt: () => lastQuotaSuccessAt,
     onNativeQuota: sample => observeNativeQuota(sample),
-    onNativeQuotaSignal: () => quotaScheduler.notifyStepProgress({ minGapMs: 3_000, reason: 'native-signal' }),
-    onQuotaPopoverOpen: () => quotaScheduler.requestVisibleRefresh(),
     onManualQuotaRefresh: () => quotaScheduler.requestManualRefresh(),
     onEffortSettingsPatch: patch => settingsStore.update(patch),
     onInputPetSettingsPatch: patch => settingsStore.update(patch),

@@ -7,8 +7,8 @@ import {
   QUOTA_JITTER_MS,
   QUOTA_COMPLETION_DELAY_MIN_MS,
   QUOTA_COMPLETION_DELAY_MAX_MS,
+  QUOTA_AUTO_FORCE_REFRESH_MIN_GAP_MS,
   QUOTA_STEP_THROTTLE_MS,
-  QUOTA_POPOVER_STALE_MS,
   QUOTA_RATE_LIMIT_BACKOFF_MS,
   QUOTA_ERROR_BACKOFF_STEPS_MS,
 } from '../agy-capsule/sidecars/agy_capsule/quota_scheduler.mjs';
@@ -133,96 +133,94 @@ test('blur/hidden stops all timers immediately with 0 background fetches; focus 
   scheduler.dispose();
 });
 
-test('completion hook waits 400-800ms, resets fallback timer, and preserves background completions for immediate refocus sync', async () => {
+test('completion hook uses forceRefresh with 15s burst coalescing and preserves background completions for refocus', async () => {
   const clock = createFakeClock();
-  const reasons = [];
+  const calls = [];
   const scheduler = createQuotaScheduler({
     now: clock.now,
     random: () => 0.5, // completion delay = 600ms, fallback = 60_000ms
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
-    fetcher: async ({ reason }) => { reasons.push(reason); return { ok: true }; },
+    fetcher: async ({ reason, forceRefresh }) => { calls.push({ reason, forceRefresh }); return { ok: true }; },
   });
 
   scheduler.setActive(true);
   await clock.flush();
-  assert.deepEqual(reasons, ['focus']);
+  assert.deepEqual(calls, [{ reason: 'focus', forceRefresh: false }], 'passive focus uses LS 300s cache (forceRefresh: false)');
 
   await clock.advance(25_000);
   scheduler.notifyCompletion();
   const midDelay = Math.round((QUOTA_COMPLETION_DELAY_MIN_MS + QUOTA_COMPLETION_DELAY_MAX_MS) / 2);
   await clock.advance(midDelay - 1);
-  assert.equal(reasons.length, 1);
+  assert.equal(calls.length, 1);
   await clock.advance(1);
-  assert.deepEqual(reasons, ['focus', 'completion'], 'completion hook fires promptly after 400-800ms');
-  // Fallback timer was reset to full 60s from completion fetch.
+  assert.deepEqual(calls[1], { reason: 'completion', forceRefresh: true }, 'turn completion breaks LS 300s cache promptly');
   assert.deepEqual(clock.pendingDelays(), [60_000]);
 
+  // Burst turn completions within 15s coalesce to a single trailing forceRefresh.
+  await clock.advance(3_000);
+  scheduler.notifyCompletion();
+  await clock.advance(3_000);
+  scheduler.notifyCompletion();
+  assert.equal(calls.length, 2, 'burst completions within 15s do not spam forceRefresh');
+  await clock.advance(QUOTA_AUTO_FORCE_REFRESH_MIN_GAP_MS - 6_000);
+  assert.equal(calls.length, 3, 'trailing coalesced completion fires once at 15s boundary');
+  assert.deepEqual(calls[2], { reason: 'completion', forceRefresh: true });
+
   // While inactive, completion hook schedules 0 background timers/fetches,
-  // but records pendingCompletion so refocusing within the 30s cooldown refreshes immediately!
+  // but records pendingCompletion so refocusing within the 30s cooldown refreshes automatically.
   scheduler.setActive(false);
   scheduler.notifyCompletion();
   assert.equal(clock.activeCount(), 0);
   assert.equal(scheduler.getState().pendingCompletion, true);
-  await clock.advance(10_000);
-  assert.equal(reasons.length, 2, 'strictly 0 background requests while inactive');
+  await clock.advance(15_000);
+  assert.equal(calls.length, 3, 'strictly 0 background requests while inactive');
 
-  // Refocus after only 10s (< 30s focus cooldown): pendingCompletion triggers immediate fetch!
+  // Refocus after 15s (< 30s focus cooldown, >= 15s forceRefresh gap): fires immediately!
   scheduler.setActive(true);
   await clock.flush();
-  assert.deepEqual(reasons, ['focus', 'completion', 'focus-completion']);
+  assert.deepEqual(calls[3], { reason: 'focus-completion', forceRefresh: true });
   assert.equal(scheduler.getState().pendingCompletion, false);
 
   scheduler.dispose();
 });
 
-test('step progress throttles mid-turn refreshes, popover hover refreshes when stale, and external native updates avoid duplicate RPCs', async () => {
+test('step progress obeys strict >=30s throttle with forceRefresh, and external native Redux updates avoid duplicate RPCs', async () => {
   const clock = createFakeClock();
-  const reasons = [];
+  const calls = [];
   const scheduler = createQuotaScheduler({
     now: clock.now,
     random: () => 0.5,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
-    fetcher: async ({ reason }) => { reasons.push(reason); return { ok: true }; },
+    fetcher: async ({ reason, forceRefresh }) => { calls.push({ reason, forceRefresh }); return { ok: true }; },
   });
 
   scheduler.setActive(true);
   await clock.flush();
-  assert.deepEqual(reasons, ['focus']);
+  assert.deepEqual(calls, [{ reason: 'focus', forceRefresh: false }]);
 
-  // Popover open while fresh (< 10s) does NOT fetch.
+  // Mid-turn step progress after 5s waits the remaining throttle window to satisfy 30s floor.
   await clock.advance(5_000);
-  scheduler.requestVisibleRefresh();
-  await clock.flush();
-  assert.equal(reasons.length, 1);
-
-  // Mid-turn step progress after 5s waits the remaining throttle window (7s to hit 12s).
   scheduler.notifyStepProgress();
   await clock.advance(QUOTA_STEP_THROTTLE_MS - 5_000 - 1);
-  assert.equal(reasons.length, 1);
+  assert.equal(calls.length, 1);
   await clock.advance(1);
-  assert.deepEqual(reasons, ['focus', 'step-progress']);
+  assert.deepEqual(calls[1], { reason: 'step-progress', forceRefresh: true });
 
-  // Popover open after >= 10s stale fetches immediately.
-  await clock.advance(QUOTA_POPOVER_STALE_MS);
-  scheduler.requestVisibleRefresh();
-  await clock.flush();
-  assert.deepEqual(reasons, ['focus', 'step-progress', 'popover']);
-
-  // External native Redux success resets fallback timer and prevents duplicate fetches.
+  // External native Redux success resets fallback timer and force-refresh baseline so no duplicate RPC fires.
   await clock.advance(20_000);
   scheduler.recordExternalSuccess(clock.now());
   assert.deepEqual(clock.pendingDelays(), [60_000]);
   await clock.advance(59_999);
-  assert.equal(reasons.length, 3, 'fallback timer was reset by native Redux update');
+  assert.equal(calls.length, 2, 'fallback timer was reset by native Redux update');
   await clock.advance(1);
-  assert.equal(reasons.length, 4);
+  assert.deepEqual(calls[2], { reason: 'fallback', forceRefresh: false });
 
   scheduler.dispose();
 });
 
-test('readNativeReduxQuota parses Antigravity Redux modelQuotaApi & userStatus cleanly without mutating store', () => {
+test('readNativeReduxQuota parses Antigravity Redux modelQuotaApi cleanly without mutating store', () => {
   const mockStore = {
     getState: () => ({
       modelQuotaApi: {
@@ -243,29 +241,21 @@ test('readNativeReduxQuota parses Antigravity Redux modelQuotaApi & userStatus c
           },
         },
       },
-      userStatus: {
-        userTier: { id: 'g1-pro-tier' },
-        cascadeModelConfigData: {
-          clientModelConfigs: [
-            { label: 'Gemini Neon (High)', quotaInfo: { remainingFraction: 0.86, resetTime: { seconds: 1798660132n } } },
-          ],
-        },
-      },
+      userStatus: { userTier: { id: 'g1-pro-tier' } },
     }),
   };
 
-  const res = readNativeReduxQuota(mockStore);
-  assert.ok(res.quota);
-  assert.equal(res.quota.at, 1798643970000);
-  assert.equal(res.quota.billingMode, 'sub');
-  assert.equal(res.quota.groups.length, 1);
-  assert.equal(res.quota.groups[0].buckets.length, 2);
-  assert.equal(res.quota.groups[0].buckets[1].remainingFraction, 0.86);
-  assert.equal(res.quota.groups[0].buckets[1].resetTime, new Date(1798660132 * 1000).toISOString());
-  assert.equal(res.userStatusSig, 'Gemini Neon (High):8600@1798660132');
+  const quota = readNativeReduxQuota(mockStore);
+  assert.ok(quota);
+  assert.equal(quota.at, 1798643970000);
+  assert.equal(quota.billingMode, 'sub');
+  assert.equal(quota.groups.length, 1);
+  assert.equal(quota.groups[0].buckets.length, 2);
+  assert.equal(quota.groups[0].buckets[1].remainingFraction, 0.86);
+  assert.equal(quota.groups[0].buckets[1].resetTime, new Date(1798660132 * 1000).toISOString());
 
-  // Safe empty fallback on missing/malformed stores
-  assert.deepEqual(readNativeReduxQuota(null), { quota: null, userStatusSig: '' });
+  // Safe null fallback on missing/malformed stores
+  assert.equal(readNativeReduxQuota(null), null);
   assert.equal(normalizeQuotaGroups(null), null);
 });
 

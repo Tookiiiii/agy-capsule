@@ -2899,38 +2899,21 @@ export function findNativeReduxStore(footer) {
 }
 
 export function readNativeReduxQuota(store) {
-  if (!store || typeof store.getState !== 'function') return { quota: null, userStatusSig: '' };
+  if (!store || typeof store.getState !== 'function') return null;
   let st;
-  try { st = store.getState(); } catch { return { quota: null, userStatusSig: '' }; }
-  let quota = null;
+  try { st = store.getState(); } catch { return null; }
   const queries = st?.modelQuotaApi?.queries;
-  if (queries && typeof queries === 'object') {
-    const entry = queries.all?.status === 'fulfilled'
-      ? queries.all
-      : Object.values(queries).find(q => q?.status === 'fulfilled' && Array.isArray(q?.data?.groups));
-    const at = Number(entry?.fulfilledTimeStamp || 0);
-    if (entry && !entry.data?.readFailed && Array.isArray(entry.data?.groups) && at > 0) {
-      const groups = normalizeQuotaGroups(entry.data.groups);
-      if (groups) {
-        const tierId = st?.userStatus?.userTier?.id;
-        const billingMode = tierId === 'agy-business-paygo-tier' ? 'paygo' : (tierId ? 'sub' : 'unknown');
-        quota = { groups, at, billingMode };
-      }
-    }
-  }
-  let userStatusSig = '';
-  const mcs = st?.userStatus?.cascadeModelConfigData?.clientModelConfigs;
-  if (Array.isArray(mcs) && mcs.length > 0) {
-    const parts = [];
-    for (const m of mcs) {
-      const frac = m?.quotaInfo?.remainingFraction;
-      if (!Number.isFinite(frac)) continue;
-      const sec = m?.quotaInfo?.resetTime?.seconds;
-      parts.push((m.label || '') + ':' + Math.round(frac * 10000) + '@' + (sec == null ? '' : String(sec)));
-    }
-    if (parts.length) userStatusSig = parts.join('|');
-  }
-  return { quota, userStatusSig };
+  if (!queries || typeof queries !== 'object') return null;
+  const entry = queries.all?.status === 'fulfilled'
+    ? queries.all
+    : Object.values(queries).find(q => q?.status === 'fulfilled' && Array.isArray(q?.data?.groups));
+  const at = Number(entry?.fulfilledTimeStamp || 0);
+  if (!entry || entry.data?.readFailed || !Array.isArray(entry.data?.groups) || !(at > 0)) return null;
+  const groups = normalizeQuotaGroups(entry.data.groups);
+  if (!groups) return null;
+  const tierId = st?.userStatus?.userTier?.id;
+  const billingMode = tierId === 'agy-business-paygo-tier' ? 'paygo' : (tierId ? 'sub' : 'unknown');
+  return { groups, at, billingMode };
 }
 
 export async function readComposerQuota(footer, { forceRefresh = false } = {}) {
@@ -2978,11 +2961,9 @@ function installRuntime(owner, hash, vscodeSidebar) {
   let pendingUpdateActionRev = 0;
   let disposed = false;
   let manualQuotaRefreshSeq = 0;
-  let nativeQuotaSignalSeq = 0;
   let nativeReduxStore = null;
   let nativeReduxUnsub = null;
   let nativeReduxQuota = null;
-  let lastUserStatusSig = null;
   let activeQuotaEntry = null;
   let hostWindowFocused = false;
   // In VS Code, clicking the editor or dragging the sidebar sash moves focus
@@ -2991,25 +2972,15 @@ function installRuntime(owner, hash, vscodeSidebar) {
     typeof document.hasFocus !== 'function' || document.hasFocus());
   const pollNativeReduxQuota = (fromSubscribe = false) => {
     if (disposed || !nativeReduxStore) return;
-    let snap;
-    try { snap = readNativeReduxQuota(nativeReduxStore); } catch { return; }
-    let changed = false;
-    if (snap.quota && snap.quota.at > (nativeReduxQuota?.at || 0)) {
-      nativeReduxQuota = snap.quota;
-      changed = true;
-      if (activeQuotaEntry) {
-        quotas.observe({ groups: snap.quota.groups, at: snap.quota.at, billingMode: snap.quota.billingMode });
-        composerQuotaScheduler.recordExternalSuccess(snap.quota.at);
-      }
+    let quota;
+    try { quota = readNativeReduxQuota(nativeReduxStore); } catch { return; }
+    if (!quota || quota.at <= (nativeReduxQuota?.at || 0)) return;
+    nativeReduxQuota = quota;
+    if (activeQuotaEntry) {
+      quotas.observe({ groups: quota.groups, at: quota.at, billingMode: quota.billingMode });
+      composerQuotaScheduler.recordExternalSuccess(quota.at);
     }
-    if (snap.userStatusSig) {
-      if (lastUserStatusSig !== null && snap.userStatusSig !== lastUserStatusSig) {
-        nativeQuotaSignalSeq += 1;
-        if (activeQuotaEntry) composerQuotaScheduler.notifyStepProgress({ minGapMs: 3_000, reason: 'native-signal' });
-      }
-      lastUserStatusSig = snap.userStatusSig;
-    }
-    if (changed && fromSubscribe) sync(true);
+    if (fromSubscribe) sync(true);
   };
   const ensureNativeReduxObserver = (footer) => {
     if (disposed || nativeReduxUnsub || !footer) return;
@@ -3023,11 +2994,10 @@ function installRuntime(owner, hash, vscodeSidebar) {
   };
   const composerQuotaScheduler = createQuotaScheduler({
     initialActive: false,
-    fetcher: async ({ reason } = {}) => {
+    fetcher: async ({ forceRefresh = false } = {}) => {
       const entry = activeQuotaEntry;
       if (!entry || !entry.footer?.isConnected) return { ok: false, kind: 'transient' };
       const billingMode = readBillingMode?.(entry.footer) || 'unknown';
-      const forceRefresh = ['manual', 'completion', 'focus-completion', 'popover', 'step-progress', 'native-signal'].includes(reason);
       try {
         const groups = await readComposerQuota(entry.footer, { forceRefresh });
         if (!groups) {
@@ -3344,7 +3314,6 @@ function installRuntime(owner, hash, vscodeSidebar) {
         quotaVisible: panes.some(p => p.footer?.querySelector(':scope > [data-agy-capsule-main]')?.shadowRoot
           ?.querySelector('[data-el="grpQuota"] .dk-pill[aria-expanded="true"]')),
         manualQuotaRefreshSeq,
-        nativeQuotaSignalSeq,
         ...(fresherNativeQuota && { nativeQuota: fresherNativeQuota }),
         modelConversationId: primaryMeta.modelConversationId,
         modelFamilies: primaryMeta.modelFamilies,
@@ -3845,25 +3814,12 @@ export function startDeckInjector(inspect, options = {}) {
           if (state.pageActive === true) anyPageActive = true;
           if (state.pageActive && state.hasFooter) options.onResetActivity?.(state.quotaVisible);
           const refreshSeq = Number(state.manualQuotaRefreshSeq) || 0;
-          const manualTriggered = refreshSeq > (entry.lastManualQuotaRefreshSeq || 0);
-          if (manualTriggered) {
+          if (refreshSeq > (entry.lastManualQuotaRefreshSeq || 0)) {
             entry.lastManualQuotaRefreshSeq = refreshSeq;
             try { options.onManualQuotaRefresh?.(); } catch {}
           }
-          const quotaVisibleNow = state.pageActive === true && state.hasFooter === true && state.quotaVisible === true;
-          if (!manualTriggered && quotaVisibleNow && !entry.lastQuotaVisible) {
-            try { options.onQuotaPopoverOpen?.(); } catch {}
-          }
-          entry.lastQuotaVisible = quotaVisibleNow;
           if (state.nativeQuota && Array.isArray(state.nativeQuota.groups) && Number.isFinite(state.nativeQuota.at)) {
             try { options.onNativeQuota?.(state.nativeQuota); } catch {}
-          }
-          const nativeSignalSeq = Number(state.nativeQuotaSignalSeq) || 0;
-          if (nativeSignalSeq > (entry.lastNativeQuotaSignalSeq || 0)) {
-            entry.lastNativeQuotaSignalSeq = nativeSignalSeq;
-            if (!manualTriggered) {
-              try { options.onNativeQuotaSignal?.(); } catch {}
-            }
           }
           // The desktop pet opens chats in the page whose current path it last saw.
           entry.lastPath = state.path;
