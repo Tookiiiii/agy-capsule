@@ -259,6 +259,44 @@ test('readNativeReduxQuota parses Antigravity Redux modelQuotaApi cleanly withou
   assert.equal(normalizeQuotaGroups(null), null);
 });
 
+test('a completion arriving during an in-flight passive fetch is preserved and runs a follow-up forceRefresh', async () => {
+  const clock = createFakeClock();
+  const calls = [];
+  let releasePassive;
+  const scheduler = createQuotaScheduler({
+    now: clock.now,
+    random: () => 0.5,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    fetcher: ({ reason, forceRefresh }) => {
+      calls.push({ reason, forceRefresh });
+      if (calls.length === 1) {
+        return new Promise(resolve => { releasePassive = () => resolve({ ok: true }); });
+      }
+      return Promise.resolve({ ok: true });
+    },
+  });
+
+  scheduler.setActive(true);
+  assert.deepEqual(calls, [{ reason: 'focus', forceRefresh: false }]);
+
+  // Turn completes while the passive focus fetch is still in flight.
+  scheduler.notifyCompletion();
+  assert.equal(scheduler.getState().pendingCompletion, true);
+
+  // Passive fetch finishes -> schedules follow-up completion forceRefresh automatically.
+  releasePassive();
+  await clock.flush();
+  assert.equal(calls.length, 1);
+
+  const midDelay = Math.round((QUOTA_COMPLETION_DELAY_MIN_MS + QUOTA_COMPLETION_DELAY_MAX_MS) / 2);
+  await clock.advance(midDelay);
+  assert.deepEqual(calls[1], { reason: 'completion', forceRefresh: true });
+  assert.equal(scheduler.getState().pendingCompletion, false);
+
+  scheduler.dispose();
+});
+
 test('in-flight lock and manual refresh 1s debounce prevent overlapping requests', async () => {
   const clock = createFakeClock();
   let calls = 0;

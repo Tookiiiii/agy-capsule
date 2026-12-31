@@ -2933,7 +2933,13 @@ export async function readComposerQuota(footer, { forceRefresh = false } = {}) {
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('quota timeout')), 6000); });
   let reply;
   try {
-    reply = await Promise.race([forceRefresh ? client.retrieveUserQuotaSummary(true) : client.retrieveUserQuotaSummary(), timeout]);
+    const invoke = () => forceRefresh ? client.retrieveUserQuotaSummary(true) : client.retrieveUserQuotaSummary();
+    try { reply = await Promise.race([invoke(), timeout]); }
+    catch (err) {
+      if (forceRefresh && err instanceof TypeError) {
+        reply = await Promise.race([client.retrieveUserQuotaSummary(), timeout]);
+      } else throw err;
+    }
   }
   finally { clearTimeout(timer); }
   return normalizeQuotaGroups(reply?.response?.groups ?? reply?.groups);

@@ -158,6 +158,7 @@ export function createQuotaScheduler(options = {}) {
     clearTriggerTimer();
 
     const forceRefresh = isForceReason(reason);
+    if (forceRefresh) pendingCompletion = false;
     const run = (async () => {
       let result;
       try {
@@ -171,7 +172,6 @@ export function createQuotaScheduler(options = {}) {
       if (result && result.ok) {
         lastSuccessAt = Math.max(lastSuccessAt, ts);
         if (forceRefresh) lastForceRefreshAt = Math.max(lastForceRefreshAt, ts);
-        pendingCompletion = false;
         consecutiveErrors = 0;
         pausedUntil = 0;
         pausedReason = null;
@@ -206,7 +206,14 @@ export function createQuotaScheduler(options = {}) {
     try {
       return await run;
     } finally {
-      if (inFlight === run) inFlight = null;
+      if (inFlight === run) {
+        inFlight = null;
+        if (!disposed && active && !isPaused() && pendingCompletion) {
+          const baseDelay = sampleCompletionDelay();
+          const forceRemaining = lastForceRefreshAt > 0 ? autoForceRefreshMinGapMs - (now() - lastForceRefreshAt) : 0;
+          scheduleDebounced(Math.max(baseDelay, forceRemaining), 'completion');
+        }
+      }
     }
   };
 
@@ -271,6 +278,10 @@ export function createQuotaScheduler(options = {}) {
   const notifyCompletion = () => {
     if (disposed || isPaused()) return;
     if (!active) {
+      pendingCompletion = true;
+      return;
+    }
+    if (inFlight) {
       pendingCompletion = true;
       return;
     }

@@ -242,10 +242,12 @@ function applyQuotaSample(quotaGroups, { cloudPaygo = false, at = Date.now(), pu
 }
 
 function observeNativeQuota(sample) {
-  if (!sample || !Array.isArray(sample.groups) || !Number.isFinite(sample.at) || sample.at <= lastQuotaSuccessAt) return;
+  if (!sample || !Array.isArray(sample.groups) || !Number.isFinite(sample.at)) return;
+  const at = Math.min(sample.at, Date.now() + 5_000);
+  if (at <= lastQuotaSuccessAt) return;
   const cloudPaygo = sample.billingMode === 'paygo' || (sample.groups.length === 0 && cachedQuota?.cloudPaygo === true);
-  applyQuotaSample(sample.groups, { cloudPaygo, at: sample.at, pushImmediate: true });
-  quotaScheduler.recordExternalSuccess(sample.at);
+  applyQuotaSample(sample.groups, { cloudPaygo, at, pushImmediate: true });
+  quotaScheduler.recordExternalSuccess(at);
 }
 
 async function loadQuotaOnce({ reason = 'fallback', forceRefresh = false } = {}) {
@@ -262,6 +264,7 @@ async function loadQuotaOnce({ reason = 'fallback', forceRefresh = false } = {})
   try {
     let res = await request('RetrieveUserQuotaSummary', useForceRefresh ? '{"forceRefresh":true}' : '{}');
     if (!res.ok && res.status === 400 && useForceRefresh) {
+      await res.body?.cancel?.().catch(() => {});
       res = await request('RetrieveUserQuotaSummary', '{}');
     }
     if (!res.ok) {
