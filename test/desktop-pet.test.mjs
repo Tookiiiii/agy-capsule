@@ -437,14 +437,11 @@ test('Windows desktop pet enables click-through for fullscreen/game windows and 
     $work = New-Object AgyPetNative+RECT; $work.Left = 0; $work.Top = 0; $work.Right = 2560; $work.Bottom = 1540
     $rFull = New-Object AgyPetNative+RECT; $rFull.Left = 0; $rFull.Top = 0; $rFull.Right = 2560; $rFull.Bottom = 1600
     $rMax = New-Object AgyPetNative+RECT; $rMax.Left = 0; $rMax.Top = 0; $rMax.Right = 2560; $rMax.Bottom = 1540
-
-    $borderlessGame = [AgyPetNative]::IsRectCoveringMonitor($rFull, $mon, $work, $false, 2)
-    $normalMaximized = [AgyPetNative]::IsRectCoveringMonitor($rMax, $mon, $work, $true, 5)
-    $autoHideNormalMax = [AgyPetNative]::IsRectCoveringMonitor($rFull, $mon, $mon, $true, 5)
-    $autoHideBorderless = [AgyPetNative]::IsRectCoveringMonitor($rFull, $mon, $mon, $false, 5)
-    $autoHideQunsBusy = [AgyPetNative]::IsRectCoveringMonitor($rFull, $mon, $mon, $true, 2)
-    $shellProgman = [AgyPetNative]::IsShellWindowClass('Progman')
-    $shellGame = [AgyPetNative]::IsShellWindowClass('UnityWndClass')
+    $petR = New-Object AgyPetNative+RECT; $petR.Left = 2200; $petR.Top = 1300; $petR.Right = 2400; $petR.Bottom = 1500
+    $clipFull = New-Object AgyPetNative+RECT; $clipFull.Left = 0; $clipFull.Top = 0; $clipFull.Right = 2560; $clipFull.Bottom = 1600
+    $clipCenter = New-Object AgyPetNative+RECT; $clipCenter.Left = 1280; $clipCenter.Top = 800; $clipCenter.Right = 1281; $clipCenter.Bottom = 801
+    $clipOtherMon = New-Object AgyPetNative+RECT; $clipOtherMon.Left = 2560; $clipOtherMon.Top = 0; $clipOtherMon.Right = 4480; $clipOtherMon.Bottom = 1080
+    $clipSameWin = New-Object AgyPetNative+RECT; $clipSameWin.Left = 320; $clipSameWin.Top = 200; $clipSameWin.Right = 2240; $clipSameWin.Bottom = 1280
 
     # Verify real WPF layered topmost window toggles WS_EX_TRANSPARENT | WS_EX_NOACTIVATE while keeping WS_EX_LAYERED & WS_EX_TOPMOST.
     $w = [Windows.Window]::new()
@@ -469,13 +466,20 @@ test('Windows desktop pet enables click-through for fullscreen/game windows and 
     $atlasSrc = Get-Content -LiteralPath '${atlasScriptPath.replaceAll("'", "''")}' -Raw -Encoding UTF8
 
     [pscustomobject]@{
-      borderlessGame = $borderlessGame
-      normalMaximized = $normalMaximized
-      autoHideNormalMax = $autoHideNormalMax
-      autoHideBorderless = $autoHideBorderless
-      autoHideQunsBusy = $autoHideQunsBusy
-      shellProgman = $shellProgman
-      shellGame = $shellGame
+      borderlessGame = [AgyPetNative]::IsRectCoveringMonitor($rFull, $mon, $work, $false, 2)
+      normalMaximized = [AgyPetNative]::IsRectCoveringMonitor($rMax, $mon, $work, $true, 5)
+      autoHideNormalMax = [AgyPetNative]::IsRectCoveringMonitor($rFull, $mon, $mon, $true, 5)
+      autoHideBorderless = [AgyPetNative]::IsRectCoveringMonitor($rFull, $mon, $mon, $false, 5)
+      autoHideQunsBusy = [AgyPetNative]::IsRectCoveringMonitor($rFull, $mon, $mon, $true, 2)
+      shellProgman = [AgyPetNative]::IsShellWindowClass('Progman')
+      shellGame = [AgyPetNative]::IsShellWindowClass('UnityWndClass')
+      cursorHidden = [AgyPetNative]::IsCursorHidden(0)
+      cursorShowing = [AgyPetNative]::IsCursorHidden(1)
+      cursorTouchSuppressed = [AgyPetNative]::IsCursorHidden(2)
+      clipUnconfined = [AgyPetNative]::IsCursorClipped($clipFull, 2560, 1600, $petR, $true)
+      clipCenterLock = [AgyPetNative]::IsCursorClipped($clipCenter, 2560, 1600, $petR, $false)
+      clipOtherMonitor = [AgyPetNative]::IsCursorClipped($clipOtherMon, 4480, 1600, $petR, $false)
+      clipSameMonitorWin = [AgyPetNative]::IsCursorClipped($clipSameWin, 2560, 1600, $petR, $true)
       onOk = $onOk
       offOk = $offOk
       hasLayeredOn = (($exOn -band 0x80000) -ne 0)
@@ -502,6 +506,13 @@ test('Windows desktop pet enables click-through for fullscreen/game windows and 
     autoHideQunsBusy: true,
     shellProgman: true,
     shellGame: false,
+    cursorHidden: true,
+    cursorShowing: false,
+    cursorTouchSuppressed: false,
+    clipUnconfined: false,
+    clipCenterLock: true,
+    clipOtherMonitor: false,
+    clipSameMonitorWin: true,
     onOk: true,
     offOk: false,
     hasLayeredOn: true,

@@ -46,11 +46,8 @@ public static class AgyPetNative {
     private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     private const int DWMWA_CLOAKED = 14;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
-    private const int CURSOR_SHOWING = 0x00000001;
     private const int SM_CXVIRTUALSCREEN = 78;
     private const int SM_CYVIRTUALSCREEN = 79;
-    private const int VK_CONTROL = 0x11;
-    private const int VK_MENU = 0x12;
     private const int QUNS_BUSY = 2;
     private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
     private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
@@ -99,7 +96,6 @@ public static class AgyPetNative {
     [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO pci);
     [DllImport("user32.dll")] public static extern bool GetClipCursor(out RECT lpRect);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
-    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
@@ -153,6 +149,20 @@ public static class AgyPetNative {
         return a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top;
     }
 
+    public static bool IsCursorHidden(int cursorFlags) {
+        // 0 = hidden (3D game camera/control mode); 1 = CURSOR_SHOWING; 2 = CURSOR_SUPPRESSED (touch/pen).
+        return cursorFlags == 0;
+    }
+
+    public static bool IsCursorClipped(RECT clip, int virtualWidth, int virtualHeight, RECT petRect, bool sameMonitor) {
+        int cw = clip.Right - clip.Left;
+        int ch = clip.Bottom - clip.Top;
+        if (virtualWidth <= 0 || virtualHeight <= 0 || cw <= 0 || ch <= 0) return false;
+        if (cw >= virtualWidth - 8 && ch >= virtualHeight - 8) return false;
+        if (cw <= 64 && ch <= 64) return true;
+        return sameMonitor || RectsIntersect(clip, petRect);
+    }
+
     public static bool IsRectCoveringMonitor(RECT fgRect, RECT monRect, RECT workRect, bool hasCaption, int quns) {
         const int tol = 2;
         bool coversMonitor = fgRect.Left <= monRect.Left + tol && fgRect.Top <= monRect.Top + tol &&
@@ -173,37 +183,26 @@ public static class AgyPetNative {
 
         // 1. Game / 3D control mode hiding the OS mouse cursor (covers fullscreen, borderless, and windowed games).
         var ci = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
-        if (GetCursorInfo(ref ci) && (ci.flags & CURSOR_SHOWING) == 0) {
+        if (GetCursorInfo(ref ci) && IsCursorHidden(ci.flags)) {
             return true;
         }
 
-        // 2. Game locking the mouse cursor into a confined box (e.g. 1x1 center lock or confined game window).
+        IntPtr petMon = MonitorFromWindow(petHwnd, MONITOR_DEFAULTTONEAREST);
+        IntPtr fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        bool sameMonitor = petMon != IntPtr.Zero && petMon == fgMon;
+
+        // 2. Game confining the mouse cursor (e.g. 1x1 center lock or confined game window).
         RECT clip;
         if (GetClipCursor(out clip)) {
-            int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            int cw = clip.Right - clip.Left;
-            int ch = clip.Bottom - clip.Top;
-            if (vw > 0 && vh > 0 && (cw < vw - 8 || ch < vh - 8)) {
-                if (cw <= 64 && ch <= 64) return true;
-                RECT petRect;
-                if (GetWindowRect(petHwnd, out petRect) && RectsIntersect(clip, petRect)) return true;
-                if (MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(petHwnd, MONITOR_DEFAULTTONEAREST)) {
-                    return true;
-                }
+            RECT petRect;
+            if (!GetWindowRect(petHwnd, out petRect)) petRect = new RECT();
+            if (IsCursorClipped(clip, GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN), petRect, sameMonitor)) {
+                return true;
             }
         }
 
-        // Escape hatch: when cursor is visible and unlocked, holding Ctrl+Alt lets the user drag/click the pet over fullscreen windows.
-        bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-        bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-        if (ctrlDown && altDown) return false;
-
-        // 3. Exclusive D3D or borderless fullscreen foreground app covering the pet's monitor (even when cursor is shown for game UI/menus).
-        if (!IsWindowVisible(fg) || IsIconic(fg) || IsCloaked(fg)) return false;
-        IntPtr petMon = MonitorFromWindow(petHwnd, MONITOR_DEFAULTTONEAREST);
-        IntPtr fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        if (petMon == IntPtr.Zero || petMon != fgMon) return false;
+        // 3. Exclusive D3D or borderless fullscreen foreground app covering the pet's monitor (even when cursor is visible for game menus).
+        if (!sameMonitor || !IsWindowVisible(fg) || IsIconic(fg) || IsCloaked(fg)) return false;
 
         int quns = 0;
         try { SHQueryUserNotificationState(out quns); } catch { quns = 0; }
@@ -731,9 +730,8 @@ function Update-Chrome {
 function Sync-PetClickThrough {
     $hwnd = [System.Windows.Interop.WindowInteropHelper]::new($win).Handle
     if ($hwnd -eq [IntPtr]::Zero) { return }
-    $composerOpen = $composer.Visibility -eq 'Visible'
     $menuOpenNow = $face.ContextMenu -and $face.ContextMenu.IsOpen
-    $want = (-not $composerOpen) -and (-not $script:petDragging) -and (-not $menuOpenNow) -and [AgyPetNative]::ShouldClickThrough($hwnd)
+    $want = (-not $win.IsActive) -and (-not $script:petDragging) -and (-not $menuOpenNow) -and [AgyPetNative]::ShouldClickThrough($hwnd)
     if ($want -eq $script:clickThrough) { return }
     $script:clickThrough = $want
     if ($want -and $null -ne $script:dragStart) {
