@@ -35,21 +35,56 @@ public static class AgyPetNative {
     public const int SW_SHOW = 5;
     public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
+    private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
+    private const long WS_CAPTION = 0x00C00000L;
     private const long WS_EX_TOPMOST = 0x00000008L;
+    private const long WS_EX_TRANSPARENT = 0x00000020L;
     private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const long WS_EX_NOACTIVATE = 0x08000000L;
     private const uint GW_OWNER = 4;
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     private const int DWMWA_CLOAKED = 14;
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const int CURSOR_SHOWING = 0x00000001;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+    private const int VK_CONTROL = 0x11;
+    private const int VK_MENU = 0x12;
+    private const int QUNS_BUSY = 2;
+    private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
     private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
-    private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint SWP_SHOWWINDOW = 0x0040;
 
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CURSORINFO {
+        public int cbSize;
+        public int flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MONITORINFO {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
 
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -61,18 +96,128 @@ public static class AgyPetNative {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO pci);
+    [DllImport("user32.dll")] public static extern bool GetClipCursor(out RECT lpRect);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+    [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll", EntryPoint="GetWindowLongW")] private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+    [DllImport("user32.dll", EntryPoint="SetWindowLongW")] private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+    [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int pquns);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 
-    private static long GetExStyle(IntPtr hWnd) {
+    private static long GetStyle(IntPtr hWnd) {
+        return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, GWL_STYLE).ToInt64() : GetWindowLong32(hWnd, GWL_STYLE);
+    }
+
+    public static long GetExStyle(IntPtr hWnd) {
         return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, GWL_EXSTYLE).ToInt64() : GetWindowLong32(hWnd, GWL_EXSTYLE);
+    }
+
+    private static void SetExStyle(IntPtr hWnd, long style) {
+        if (IntPtr.Size == 8) SetWindowLongPtr64(hWnd, GWL_EXSTYLE, new IntPtr(style));
+        else SetWindowLong32(hWnd, GWL_EXSTYLE, (int)style);
+    }
+
+    public static bool SetClickThrough(IntPtr hWnd, bool enable) {
+        if (hWnd == IntPtr.Zero) return false;
+        long ex = GetExStyle(hWnd);
+        long mask = WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        long next = enable ? (ex | mask) : (ex & ~mask);
+        if (next != ex) {
+            SetExStyle(hWnd, next);
+            SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        return (GetExStyle(hWnd) & WS_EX_TRANSPARENT) != 0;
+    }
+
+    public static bool IsShellWindowClass(string cls) {
+        return cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" ||
+               cls == "Shell_SecondaryTrayWnd" || cls == "NotifyIconOverflowWindow" ||
+               cls == "TopLevelWindowForOverflowXamlIsland" ||
+               cls == "Windows.UI.Core.CoreWindow" || cls == "XamlExplorerHostIslandWindow";
+    }
+
+    private static bool RectsIntersect(RECT a, RECT b) {
+        return a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top;
+    }
+
+    public static bool IsRectCoveringMonitor(RECT fgRect, RECT monRect, RECT workRect, bool hasCaption, int quns) {
+        const int tol = 2;
+        bool coversMonitor = fgRect.Left <= monRect.Left + tol && fgRect.Top <= monRect.Top + tol &&
+                             fgRect.Right >= monRect.Right - tol && fgRect.Bottom >= monRect.Bottom - tol;
+        if (!coversMonitor) return false;
+        bool taskbarVisible = (workRect.Left != monRect.Left || workRect.Top != monRect.Top ||
+                               workRect.Right != monRect.Right || workRect.Bottom != monRect.Bottom);
+        if (taskbarVisible) return true;
+        return !hasCaption || quns == QUNS_BUSY || quns == QUNS_RUNNING_D3D_FULL_SCREEN;
+    }
+
+    public static bool ShouldClickThrough(IntPtr petHwnd) {
+        if (petHwnd == IntPtr.Zero) return false;
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == petHwnd) return false;
+        string fgClass = ReadClass(fg);
+        if (IsShellWindowClass(fgClass)) return false;
+
+        // 1. Game / 3D control mode hiding the OS mouse cursor (covers fullscreen, borderless, and windowed games).
+        var ci = new CURSORINFO { cbSize = Marshal.SizeOf(typeof(CURSORINFO)) };
+        if (GetCursorInfo(ref ci) && (ci.flags & CURSOR_SHOWING) == 0) {
+            return true;
+        }
+
+        // 2. Game locking the mouse cursor into a confined box (e.g. 1x1 center lock or confined game window).
+        RECT clip;
+        if (GetClipCursor(out clip)) {
+            int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            int cw = clip.Right - clip.Left;
+            int ch = clip.Bottom - clip.Top;
+            if (vw > 0 && vh > 0 && (cw < vw - 8 || ch < vh - 8)) {
+                if (cw <= 64 && ch <= 64) return true;
+                RECT petRect;
+                if (GetWindowRect(petHwnd, out petRect) && RectsIntersect(clip, petRect)) return true;
+                if (MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(petHwnd, MONITOR_DEFAULTTONEAREST)) {
+                    return true;
+                }
+            }
+        }
+
+        // Escape hatch: when cursor is visible and unlocked, holding Ctrl+Alt lets the user drag/click the pet over fullscreen windows.
+        bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        if (ctrlDown && altDown) return false;
+
+        // 3. Exclusive D3D or borderless fullscreen foreground app covering the pet's monitor (even when cursor is shown for game UI/menus).
+        if (!IsWindowVisible(fg) || IsIconic(fg) || IsCloaked(fg)) return false;
+        IntPtr petMon = MonitorFromWindow(petHwnd, MONITOR_DEFAULTTONEAREST);
+        IntPtr fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if (petMon == IntPtr.Zero || petMon != fgMon) return false;
+
+        int quns = 0;
+        try { SHQueryUserNotificationState(out quns); } catch { quns = 0; }
+        if (quns == QUNS_RUNNING_D3D_FULL_SCREEN) return true;
+
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+        if (!GetMonitorInfo(fgMon, ref mi)) return false;
+
+        RECT fgRect;
+        if (DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, out fgRect, Marshal.SizeOf(typeof(RECT))) != 0) {
+            if (!GetWindowRect(fg, out fgRect)) return false;
+        }
+        bool hasCaption = (GetStyle(fg) & WS_CAPTION) == WS_CAPTION;
+        return IsRectCoveringMonitor(fgRect, mi.rcMonitor, mi.rcWork, hasCaption, quns);
     }
 
     private static bool IsCloaked(IntPtr hWnd) {
@@ -482,6 +627,7 @@ $script:parentClosed = $false
 $script:dragStart = $null
 $script:focusedLocally = $false
 $script:bubbleDismissed = $false
+$script:clickThrough = $false
 
 $assets = Join-Path $PSScriptRoot 'pet-assets'
 . (Join-Path $PSScriptRoot 'pet-assets.ps1')
@@ -574,13 +720,29 @@ function Format-StatusText {
 }
 function Update-Chrome {
     $composerOpen = $composer.Visibility -eq 'Visible'
-    $hovering = $win.IsMouseOver -or $compose.IsKeyboardFocused
+    $hovering = (-not $script:clickThrough) -and ($win.IsMouseOver -or $compose.IsKeyboardFocused)
     $showToolbar = (-not $composerOpen) -and $hovering
     $toolbar.Visibility = if ($composerOpen) { 'Collapsed' } else { 'Visible' }
     $toolbar.Opacity = if ($showToolbar) { 1 } else { 0 }
     $toolbar.IsHitTestVisible = $showToolbar
     $showBubble = (-not $composerOpen) -and $hovering -and (-not $script:bubbleDismissed) -and $script:view.state -notin 'idle', 'unknown'
     $bubble.Visibility = if ($showBubble) { 'Visible' } else { 'Hidden' }
+}
+function Sync-PetClickThrough {
+    $hwnd = [System.Windows.Interop.WindowInteropHelper]::new($win).Handle
+    if ($hwnd -eq [IntPtr]::Zero) { return }
+    $composerOpen = $composer.Visibility -eq 'Visible'
+    $menuOpenNow = $face.ContextMenu -and $face.ContextMenu.IsOpen
+    $want = (-not $composerOpen) -and (-not $script:petDragging) -and (-not $menuOpenNow) -and [AgyPetNative]::ShouldClickThrough($hwnd)
+    if ($want -eq $script:clickThrough) { return }
+    $script:clickThrough = $want
+    if ($want -and $null -ne $script:dragStart) {
+        $script:dragStart = $null
+        try { $face.ReleaseMouseCapture() } catch { }
+    }
+    [void][AgyPetNative]::SetClickThrough($hwnd, $want)
+    Update-Chrome
+    if ($petAtlas) { Update-AtlasPet }
 }
 function Refresh-Pet {
     $status.Text = Format-StatusText
@@ -794,10 +956,12 @@ $menuMode.Add_Click({
 $menuHide.Add_Click({ $win.Close() })
 
 # StreamReader's asynchronous read keeps the window responsive while stdin is idle.
+$win.Add_Loaded({ Sync-PetClickThrough })
 $script:nextLine = $reader.ReadLineAsync()
 $pipeTimer = [System.Windows.Threading.DispatcherTimer]::new()
 $pipeTimer.Interval = [TimeSpan]::FromMilliseconds(120)
 $pipeTimer.Add_Tick({
+    Sync-PetClickThrough
     if (-not $script:nextLine.IsCompleted) { return }
     try { $line = $script:nextLine.GetAwaiter().GetResult() } catch { $line = $null }
     if ($null -eq $line) { $script:parentClosed = $true; $win.Close(); return }
